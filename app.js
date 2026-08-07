@@ -1518,10 +1518,39 @@ function sendPowerSms() {
             사용량: x.사용량, 단가: won(x.단가), 청구액: won(x.청구액) } };
   });
   if (!대상.length) return toast('보낼 대상이 없습니다.', true);
-  if (!confirm(대상.length + '건에 전기료 안내 문자를 보냅니다. 진행할까요?')) return;
+  if (!confirmSend(대상.length, '전기료 안내')) return;
   api('sendManual', { 대상: 대상 })
-    .then(function (d) { toast(d.보냄 + '건 발송했습니다.'); loadAll(true); })
+    .then(function (d) { sentToast(d); loadAll(true); })
     .catch(function (e) { toast(e.message, true); });
+}
+
+/**
+ * 문자를 보내기 전에 한 번 더 확인받는다.
+ *
+ * 두 가지를 분명히 알려 준다.
+ *  · 지금이 «시험» 상태인지 — 시험 상태면 기록만 남고 임차인에게는 안 간다.
+ *  · 밤에 누르는 건 아닌지 — 수동 발송은 야간 차단을 타지 않아서 바로 나간다.
+ */
+function confirmSend(건수, 무엇) {
+  var 실제 = String((S.db.설정 || {}).문자발송사용 || '').trim().toUpperCase() === 'Y';
+  var 시각 = new Date().getHours();
+  var s = S.db.설정 || {};
+  var 밤 = 시각 >= Number(s.발송금지시작시 || 21) || 시각 < Number(s.발송금지종료시 || 8);
+
+  var 말 = 건수 + '건에 ' + 무엇 + ' 문자를 보냅니다.\n\n';
+  말 += 실제 ? '임차인 휴대폰으로 실제 발송됩니다.\n'
+             : '지금은 «실제 문자 발송»이 꺼져 있어(설정 → N)\n임차인에게는 가지 않고 기록만 남습니다.\n';
+  if (실제 && 밤) 말 += '\n지금은 ' + 시각 + '시입니다. 자동 발송이라면 쉬는 시간이지만,\n직접 누르신 것은 지금 바로 나갑니다.\n';
+  return confirm(말 + '\n진행할까요?');
+}
+
+/** 발송 결과를 사실대로 알린다 — 시험 상태에서 "보냈습니다"는 오해를 부른다 */
+function sentToast(d) {
+  if (d.실제발송 === false) {
+    toast(d.보냄 + '건 기록했습니다 (실제 발송은 꺼져 있음)');
+  } else {
+    toast(d.보냄 + '건 발송했습니다.');
+  }
 }
 
 function sendLateSms() {
@@ -1537,9 +1566,9 @@ function sendLateSms() {
             마감일: 월 + '-' + pad2(Number(s.월세마감일 || 1)) } };
   }).filter(Boolean);
   if (!대상.length) return toast('미납 건이 없습니다.', true);
-  if (!confirm(대상.length + '건에 미납 안내 문자를 보냅니다. 진행할까요?')) return;
+  if (!confirmSend(대상.length, '미납 안내')) return;
   api('sendManual', { 대상: 대상 })
-    .then(function (d) { toast(d.보냄 + '건 발송했습니다.'); loadAll(true); })
+    .then(function (d) { sentToast(d); loadAll(true); })
     .catch(function (e) { toast(e.message, true); });
 }
 
