@@ -27,8 +27,8 @@ svg{stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-l
 /* ── 사이드바 ────────────────────────────── */
 .side{width:238px;flex:none;background:var(--side);color:var(--side-text);display:flex;flex-direction:column;z-index:60}
 .logo{display:flex;align-items:center;gap:11px;padding:18px 18px 16px;border-bottom:1px solid var(--side-line)}
-.logo-mark{width:34px;height:34px;border-radius:9px;background:var(--brand);display:flex;align-items:center;justify-content:center;flex:none}
-.logo-mark svg{width:19px;height:19px;stroke:var(--brand-ink);stroke-width:2.3}
+.logo-mark{width:36px;height:36px;border-radius:9px;overflow:hidden;flex:none}
+.logo-mark img{width:100%;height:100%;display:block}
 .logo b{color:#fff;font-size:17px;font-weight:800;display:block;line-height:1.15;letter-spacing:-.01em}
 .logo span{display:block;font-size:11px;color:#7286A8;margin-top:1px}
 .nav{padding:10px 10px 14px;display:flex;flex-direction:column;gap:2px;flex:1;overflow-y:auto}
@@ -346,9 +346,9 @@ input:focus,select:focus{border-color:var(--point);box-shadow:0 0 0 3px color-mi
 .gate-box{width:100%;max-width:360px;background:var(--card);border:1px solid var(--border);
   border-radius:14px;padding:28px 24px}
 .gate-logo{display:flex;align-items:center;gap:11px;margin-bottom:20px}
-.gate-logo .logo-mark{width:38px;height:38px;border-radius:10px;background:var(--brand);
+.gate-logo .logo-mark{width:44px;height:44px;border-radius:11px;
   display:flex;align-items:center;justify-content:center}
-.gate-logo .logo-mark svg{width:21px;height:21px;stroke:var(--brand-ink);stroke-width:2.3}
+.gate-logo .logo-mark img{width:100%;height:100%}
 .gate-logo b{font-size:18px;font-weight:800;display:block;line-height:1.2}
 .gate-logo span{font-size:11.5px;color:var(--faint)}
 .gate label{display:block;font-size:12.5px;font-weight:600;color:var(--sub);margin:12px 0 5px}
@@ -398,9 +398,9 @@ input:focus,select:focus{border-color:var(--point);box-shadow:0 0 0 3px color-mi
 body.tenant{overflow:auto}
 .t-wrap{max-width:560px;margin:0 auto;padding:16px 14px 40px}
 .t-head{display:flex;align-items:center;gap:11px;padding:16px 4px 18px}
-.t-head .logo-mark{width:36px;height:36px;border-radius:10px;background:var(--brand);
+.t-head .logo-mark{width:40px;height:40px;border-radius:10px;
   display:flex;align-items:center;justify-content:center}
-.t-head .logo-mark svg{width:20px;height:20px;stroke:var(--brand-ink);stroke-width:2.3}
+.t-head .logo-mark img{width:100%;height:100%}
 .t-head b{font-size:16px;font-weight:700;display:block;line-height:1.25}
 .t-head span{font-size:12px;color:var(--faint)}
 .t-sec{margin-top:16px}

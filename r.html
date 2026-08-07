@@ -6,7 +6,7 @@
 <title>라지오피스</title>
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#2456A6">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon-64.png" sizes="64x64" type="image/png">
 <link rel="icon" href="icon-192.png" sizes="192x192" type="image/png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="manifest" href="manifest-tenant.json">
@@ -52,9 +52,7 @@ function fail(msg) {
     '<div class="card"><div class="empty">' + esc(msg) + '</div></div>';
 }
 
-var LOGO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" ' +
-  'stroke-linecap="round" stroke-linejoin="round">' +
-  '<path d="M19.2 10 12 3.2 4.8 10v7.6a2.8 2.8 0 0 0 2.8 2.8H18"/></svg>';
+var LOGO = '<img src="icon-192.png" alt="라지 공유오피스">';
 
 if (!TOKEN) {
   fail('링크가 올바르지 않습니다. 사무실에서 받으신 링크로 다시 들어와 주세요.');
