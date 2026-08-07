@@ -971,6 +971,15 @@ function login(id, pw) {
     try { localStorage.setItem('lo_token', d.token); } catch (e) {}
     $('#gate').classList.add('hide');
     $('#app').style.display = '';
+
+    // 서버가 화면 데이터를 함께 보냈으면 그대로 쓴다 (왕복 한 번 절약)
+    if (d.db) {
+      _loadGen++;
+      S.db = d.db; S.me = d.db.me || d.user;
+      paintChrome();
+      go(S.screen);
+      return;
+    }
     return loadAll();
   });
 }
