@@ -1,0 +1,27 @@
+{
+  "name": "라지오피스 입주자",
+  "short_name": "라지오피스",
+  "start_url": "./r.html",
+  "display": "standalone",
+  "background_color": "#F6F8FB",
+  "theme_color": "#16233C",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
