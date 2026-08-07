@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>라지오피스</title>
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#2456A6">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="tenant">
+<div class="t-wrap" id="wrap">
+  <div class="card sk-card"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>
+</div>
+<div id="toast"></div>
+
+<script src="config.js"></script>
+<script>
+var $ = function (s) { return document.querySelector(s); };
+var esc = function (s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+};
+var won = function (n) { return (Number(n) || 0).toLocaleString('ko-KR'); };
+var TOKEN = new URLSearchParams(location.search).get('t') || '';
+
+function api(action, payload) {
+  return fetch(CONFIG.API_URL, {
+    method: 'POST', redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: action, payload: payload || {} })
+  }).then(function (r) { return r.json(); })
+    .then(function (j) { if (!j.ok) throw new Error(j.error); return j.data; });
+}
+
+function toast(msg, err) {
+  var t = $('#toast');
+  t.textContent = msg; t.className = 'on' + (err ? ' err' : '');
+  setTimeout(function () { t.className = ''; }, 2600);
+}
+
+function fail(msg) {
+  $('#wrap').innerHTML =
+    '<div class="t-head"><span class="logo-mark">' + LOGO + '</span>' +
+    '<span><b>라지오피스</b><span>입주자 안내</span></span></div>' +
+    '<div class="card"><div class="empty">' + esc(msg) + '</div></div>';
+}
+
+var LOGO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+  'stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14"/>' +
+  '<path d="M10 21v-5h4v5"/></svg>';
+
+if (!TOKEN) {
+  fail('링크가 올바르지 않습니다. 사무실에서 받으신 링크로 다시 들어와 주세요.');
+} else {
+  api('tenant', { token: TOKEN }).then(render).catch(function (e) { fail(e.message); });
+}
+
+function render(d) {
+  var 미납 = (d.전기 || []).filter(function (x) { return x.납부여부 !== 'Y' && Number(x.청구액) > 0; });
+
+  var notices = (d.공지 || []).slice().reverse().map(function (n) {
+    return '<div class="t-notice"><b>' + esc(n.제목) + '</b><p>' + esc(n.내용) + '</p>' +
+      '<time>' + esc(String(n.작성일).slice(0, 10)) + '</time></div>';
+  }).join('') || '<div class="empty">등록된 공지가 없습니다.</div>';
+
+  var power = (d.전기 || []).slice().reverse().slice(0, 12).map(function (x) {
+    return '<tr><td>' + esc(x.년월) + '</td>' +
+      '<td class="num">' + (Number(x.사용량) || 0).toFixed(1) + ' <span class="mini">KW</span></td>' +
+      '<td class="num"><b>' + won(x.청구액) + '</b></td>' +
+      '<td>' + (x.납부여부 === 'Y' ? '<span class="badge b-ok">납부완료</span>' :
+        '<span class="badge b-err">미납</span>') + '</td></tr>';
+  }).join('') || '<tr><td colspan="4" class="empty">사용 내역이 없습니다.</td></tr>';
+
+  var books = (d.예약 || []).filter(function (r) {
+    return r.날짜 >= new Date().toISOString().slice(0, 10) && r.상태 !== '취소';
+  }).sort(function (a, b) { return (a.날짜 + a.시작) < (b.날짜 + b.시작) ? -1 : 1; }).slice(0, 8)
+    .map(function (r) {
+      return '<tr><td>' + esc(r.날짜) + '</td><td>' + esc(r.시작) + ' ~ ' + esc(r.종료) + '</td>' +
+        '<td>' + esc(r.회의실) + '</td></tr>';
+    }).join('') || '<tr><td colspan="3" class="empty">예약된 일정이 없습니다.</td></tr>';
+
+  var roomOpts = (d.회의실 || []).map(function (r) {
+    return '<option value="' + esc(r) + '">' + esc(r) + '</option>';
+  }).join('');
+
+  $('#wrap').innerHTML =
+    '<div class="t-head"><span class="logo-mark">' + LOGO + '</span>' +
+    '<span><b>' + esc(d.호점) + ' ' + esc(d.호실) + '</b>' +
+    '<span>' + esc(d.업체명 || '') + '</span></span></div>' +
+
+    (미납.length ? '<div class="card" style="border-color:var(--err);margin-bottom:14px">' +
+      '<div class="card-h"><b style="color:var(--err)">미납 안내</b></div>' +
+      '<div style="padding:13px 16px;font-size:13.5px;line-height:1.8">' +
+      미납.map(function (x) {
+        return esc(x.년월) + ' 냉난방기 사용료 <b>' + won(x.청구액) + '원</b>';
+      }).join('<br>') + '</div></div>' : '') +
+
+    '<div class="t-sec"><h3>공지사항</h3><div class="card">' + notices + '</div></div>' +
+
+    '<div class="t-sec"><h3>냉난방기 사용량</h3><div class="card"><div class="tbl-wrap"><table>' +
+    '<thead><tr><th>월</th><th class="num">사용량</th><th class="num">청구액</th><th>납부</th></tr></thead>' +
+    '<tbody>' + power + '</tbody></table></div>' +
+    '<div class="rule" style="border-top:1px solid var(--border)">조회 전용 화면입니다. 금액에 문의가 있으면 사무실로 연락 주세요.</div></div></div>' +
+
+    '<div class="t-sec"><h3>미팅룸 예약</h3><div class="card">' +
+    '<div class="modal-b"><div class="fgrid">' +
+    '<label class="fld"><span>회의실</span><select id="bkRoom">' + roomOpts + '</select></label>' +
+    '<label class="fld"><span>날짜</span><input type="date" id="bkDate"></label>' +
+    '<label class="fld"><span>시작</span><input type="time" id="bkFrom" step="1800"></label>' +
+    '<label class="fld"><span>종료</span><input type="time" id="bkTo" step="1800"></label>' +
+    '<label class="fld full"><span>인원</span><input type="number" id="bkCnt" value="2" min="1"></label>' +
+    '</div><button class="btn pri" id="bkGo" style="width:100%;height:44px;justify-content:center;margin-top:14px">예약하기</button></div>' +
+    '<div class="tbl-wrap" style="border-top:1px solid var(--border)"><table>' +
+    '<thead><tr><th>날짜</th><th>시간</th><th>회의실</th></tr></thead><tbody>' + books + '</tbody></table></div>' +
+    '</div></div>' +
+
+    '<p class="mini" style="margin:18px 4px 0;line-height:1.8;text-align:center">' +
+    '이 페이지를 홈 화면에 추가하면 앱처럼 바로 열 수 있습니다.</p>';
+
+  $('#bkDate').value = new Date().toISOString().slice(0, 10);
+  $('#bkGo').addEventListener('click', function () {
+    var btn = this;
+    var p = {
+      token: TOKEN, 회의실: $('#bkRoom').value, 날짜: $('#bkDate').value,
+      시작: $('#bkFrom').value, 종료: $('#bkTo').value, 인원: $('#bkCnt').value
+    };
+    if (!p.날짜 || !p.시작 || !p.종료) return toast('날짜와 시간을 입력해 주세요.', true);
+    if (p.종료 <= p.시작) return toast('종료 시간이 시작보다 빨라요.', true);
+    btn.disabled = true; btn.textContent = '예약 중…';
+    api('tenantBook', p).then(function () {
+      toast('예약했습니다.');
+      api('tenant', { token: TOKEN }).then(render);
+    }).catch(function (e) {
+      toast(e.message, true);
+      btn.disabled = false; btn.textContent = '예약하기';
+    });
+  });
+}
+</script>
+</body>
+</html>

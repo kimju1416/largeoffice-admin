@@ -1,0 +1,1643 @@
+/* ═══════════════════════════════════════════════
+   라지오피스 통합관리 — 프론트
+   화면은 이 페이지에서 그리고, 데이터만 GAS에 요청한다.
+   ═══════════════════════════════════════════════ */
+
+var S = { token: null, me: null, db: null, branch: 'all', screen: 'home' };
+
+/* ── API ─────────────────────────────────────── */
+
+/** GAS 호출. text/plain으로 보내 프리플라이트를 피하고, 302를 따라간다. */
+var _inflight = {};   // 같은 쓰기 요청 연타(더블클릭) 방지
+
+function api(action, payload) {
+  // 조회는 중복 허용, 쓰기는 응답이 오기 전 재호출을 막는다 — GAS는 1~3초 걸려 더블클릭이 흔하다
+  var 쓰기 = ['bootstrap', 'login', 'tenant'].indexOf(action) < 0;
+  if (쓰기 && _inflight[action]) {
+    return Promise.reject(new Error('처리 중입니다. 잠시만 기다려 주세요.'));
+  }
+  if (쓰기) _inflight[action] = true;
+  return fetch(CONFIG.API_URL, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: action, token: S.token, payload: payload || {} })
+  }).then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (!j.ok) throw new Error(j.error || '요청을 처리하지 못했습니다.');
+      return j.data;
+    })
+    .finally(function () { if (쓰기) delete _inflight[action]; });
+}
+
+/* ── 화면 도구 ───────────────────────────────── */
+
+var $ = function (s) { return document.querySelector(s); };
+var won = function (n) { return (Number(n) || 0).toLocaleString('ko-KR'); };
+var esc = function (s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+};
+var pad2 = function (n) { return ('0' + n).slice(-2); };
+var ymOf = function (d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1); };
+var today = new Date();
+var YM = ymOf(today);
+
+function toast(msg, isErr) {
+  var t = $('#toast');
+  t.textContent = msg;
+  t.className = 'on' + (isErr ? ' err' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(function () { t.className = ''; }, 2600);
+}
+
+function skeleton(n) {
+  var out = '';
+  for (var i = 0; i < (n || 3); i++) out += '<div class="card sk-card"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>';
+  return '<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">' + out + '</div>';
+}
+
+/* ── 데이터 헬퍼 ─────────────────────────────── */
+
+function branches() {
+  return (S.db.호점 || []).slice().sort(function (a, b) { return (a.순서 || 0) - (b.순서 || 0); });
+}
+function inBranch(branchId) { return S.branch === 'all' || S.branch === branchId; }
+
+/** 호점 순서 → 호실 순서. 호점별로 묶이지 않으면 "구평 1호실 → 형곡 1호실"처럼 섞인다. */
+function rooms() {
+  var ord = {};
+  branches().forEach(function (b, i) { ord[b.id] = i; });
+  return (S.db.호실 || []).filter(function (r) { return inBranch(r.호점id); })
+    .sort(function (a, b) {
+      var d = (ord[a.호점id] || 0) - (ord[b.호점id] || 0);
+      return d !== 0 ? d : (a.순서 || 0) - (b.순서 || 0);
+    });
+}
+function roomById(id) {
+  return (S.db.호실 || []).filter(function (r) { return r.id === id; })[0] || null;
+}
+function branchById(id) {
+  return (S.db.호점 || []).filter(function (b) { return b.id === id; })[0] || null;
+}
+function branchName(id) { var b = branchById(id); return b ? b.이름 : ''; }
+
+/** 현재 호점 필터에 걸리는 입주중 계약. 호실 목록과 같은 순서로 돌려준다. */
+function activeContracts() {
+  var pos = {};
+  rooms().forEach(function (r, i) { pos[r.id] = i; });
+  return (S.db.계약 || []).filter(function (c) {
+    return c.상태 === '입주중' && pos[c.호실id] !== undefined;
+  }).sort(function (a, b) { return pos[a.호실id] - pos[b.호실id]; });
+}
+function contractOfRoom(roomId) {
+  return (S.db.계약 || []).filter(function (c) {
+    return c.호실id === roomId && c.상태 === '입주중';
+  })[0] || null;
+}
+function ctxOf(c) {
+  var r = roomById(c.호실id) || {};
+  return { 호실: r.호실명 || '', 호점: branchName(r.호점id), 호점id: r.호점id };
+}
+
+function roomPrefix(r) {
+  return S.branch === 'all' && branches().length > 1 ? branchName(r.호점id) + ' ' : '';
+}
+
+/** 전체 보기일 때는 호점명을 앞에 붙인다 — 호점마다 "1호실"이 있어 구분이 안 되기 때문 */
+function roomLabel(c) {
+  var t = ctxOf(c);
+  return S.branch === 'all' && branches().length > 1 ? t.호점 + ' ' + t.호실 : t.호실;
+}
+
+/** 월세 + 간판비, 과세면 부가세 — 서버 calcCharge_와 같은 규칙 */
+function chargeOf(c) {
+  var base = (Number(c.월세) || 0) + (Number(c.간판비) || 0);
+  var rate = Number((S.db.설정 || {}).부가세율 || 10);
+  return c.부가세여부 === 'Y' ? Math.round(base * (1 + rate / 100)) : base;
+}
+/** 로드된 범위 안에서 이 계약의 가장 오래된 미납(청구>0·미완료·당월 이하) 행 */
+function oldestDue(contractId) {
+  var best = null;
+  (S.db.월세 || []).forEach(function (r) {
+    if (r.계약id !== contractId || r.상태 === '완료') return;
+    if (!(Number(r.청구액) > 0) || String(r.년월) > YM) return;
+    if (!best || String(r.년월) < String(best.년월)) best = r;
+  });
+  return best;
+}
+
+function rentOf(contractId, ym) {
+  return (S.db.월세 || []).filter(function (r) {
+    return r.계약id === contractId && r.년월 === ym;
+  })[0] || null;
+}
+function daysLeft(dateStr) {
+  if (!dateStr) return null;
+  var d = new Date(dateStr);
+  if (isNaN(d)) return null;
+  return Math.round((d - today) / 86400000);
+}
+
+var ST_BADGE = {
+  완료: ['b-ok', '납부완료'], 부분: ['b-warn', '부분납부'], 미납: ['b-err', '미납']
+};
+
+/* ═══════════════════════════════════════════════
+   화면: 홈
+   ═══════════════════════════════════════════════ */
+
+function renderHome() {
+  var all = rooms();
+  var act = activeContracts();
+  var 입주율 = all.length ? Math.round(act.length / all.length * 1000) / 10 : 0;
+
+  var 청구 = 0, 수납 = 0, 미납 = [], 부분 = [], 완료 = 0;
+  act.forEach(function (c) {
+    var r = rentOf(c.id, YM);
+    if (!r) return;
+    청구 += Number(r.청구액) || 0;
+    수납 += Number(r.입금액) || 0;
+    if (r.상태 === '완료') 완료++;
+    else if (r.상태 === '부분') 부분.push({ c: c, r: r });
+    else 미납.push({ c: c, r: r });
+  });
+  var 수금률 = 청구 ? Math.round(수납 / 청구 * 1000) / 10 : 0;
+  var 미납액 = 미납.concat(부분).reduce(function (a, x) {
+    return a + ((Number(x.r.청구액) || 0) - (Number(x.r.입금액) || 0));
+  }, 0);
+
+  var 만기 = act.map(function (c) { return { c: c, d: daysLeft(c.종료일) }; })
+    .filter(function (x) { return x.d !== null && x.d >= 0 && x.d <= 60; })
+    .sort(function (a, b) { return a.d - b.d; });
+
+  var 미매칭 = (S.db.입금 || []).filter(function (d) { return d.매칭상태 === '미매칭'; });
+  var 미발송오더 = (S.db.오더 || []).filter(function (o) { return !o.발송일 && inBranch(o.호점id); });
+
+  var 마감일 = Number((S.db.설정 || {}).월세마감일 || 1);
+  var 경과 = Math.floor((today - new Date(today.getFullYear(), today.getMonth(), 마감일)) / 86400000);
+
+  /* 통계 4종 */
+  var stats = [
+    ['ic-p', '<path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/>', '입주율',
+      입주율 + '<small>%</small>',
+      all.length + '실 중 <b>' + act.length + '실</b> 입주 · 공실 ' + (all.length - act.length)],
+    ['ic-g', '<path d="M20 6 9 17l-5-5"/>', monthLabel() + ' 수금률',
+      수금률 + '<small>%</small>',
+      won(수납) + ' / <b>' + won(청구) + '원</b>'],
+    ['ic-r', '<path d="M12 8v5"/><path d="M12 17h.01"/><circle cx="12" cy="12" r="9"/>', '미납',
+      (미납.length + 부분.length) + '<small>건</small>',
+      '합계 <b>' + won(미납액) + '원</b>' + (경과 >= 0 ? ' · 마감+' + 경과 + '일' : '')],
+    ['ic-w', '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', '계약 만기 임박',
+      만기.length + '<small>실</small>',
+      만기.length ? '60일 이내 · 최단 <b>D-' + 만기[0].d + '</b>' : '60일 이내 없음']
+  ].map(function (s) {
+    return '<div class="card stat"><span class="ic ' + s[0] + '"><svg viewBox="0 0 24 24">' + s[1] +
+      '</svg></span><div><div class="lb">' + s[2] + '</div><div class="v">' + s[3] +
+      '</div><div class="d">' + s[4] + '</div></div></div>';
+  }).join('');
+
+  /* 오늘 처리할 일 */
+  var todo = [];
+  if (미납.length + 부분.length) {
+    todo.push(['al', 'ic-r', '<path d="M8 2v4M16 2v4M3 10h18"/><rect x="3" y="4" width="18" height="17" rx="2"/>',
+      '미납 ' + (미납.length + 부분.length) + '건 — 문자 발송 대상',
+      미납.concat(부분).slice(0, 4).map(function (x) {
+        return ctxOf(x.c).호점 + ' ' + ctxOf(x.c).호실;
+      }).join(', ') || '—', 'rent']);
+  }
+  if (미매칭.length) {
+    todo.push(['al', 'ic-r', '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
+      '입금 매칭 실패 ' + 미매칭.length + '건',
+      '입금자명이 계약자와 달라 자동 매칭되지 않았습니다', 'deposit']);
+  }
+  만기.slice(0, 2).forEach(function (x) {
+    var t = ctxOf(x.c);
+    todo.push(['wn', 'ic-w', '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      '계약 만기 D-' + x.d + ' · ' + t.호점 + ' ' + t.호실 + ' ' + (x.c.업체명 || ''),
+      '만기일 ' + fmtD(x.c.종료일) + ' · 연장 안내 대상', 'expire']);
+  });
+  if (미발송오더.length) {
+    todo.push(['', 'ic-p', '<path d="M4 7h16l-1 4a3 3 0 0 1-3 2H8a3 3 0 0 1-3-2z"/><path d="M6 13v7h12v-7"/>',
+      '매장 오더 ' + 미발송오더.length + '건 미발송',
+      미발송오더.slice(0, 3).map(function (o) { return o.내용; }).join(' · '), 'store']);
+  }
+
+  var todoHtml = todo.length ? todo.map(function (t) {
+    return '<div class="tr ' + t[0] + '" data-go="' + t[5] + '">' +
+      '<span class="ti ' + t[1] + '"><svg viewBox="0 0 24 24">' + t[2] + '</svg></span>' +
+      '<span class="tx"><b>' + esc(t[3]) + '</b><span>' + esc(t[4]) + '</span></span>' +
+      '<span class="go"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span></div>';
+  }).join('') : '<div class="empty">오늘 처리할 일이 없습니다.</div>';
+
+  /* 호점별 입주 막대 */
+  var barHtml = branches().map(function (b) {
+    var rs = (S.db.호실 || []).filter(function (r) { return r.호점id === b.id; });
+    var oc = rs.filter(function (r) { return !!contractOfRoom(r.id); }).length;
+    var pct = rs.length ? oc / rs.length * 100 : 0;
+    var types = {};
+    rs.forEach(function (r) { types[r.유형 || '상주'] = (types[r.유형 || '상주'] || 0) + 1; });
+    var typeTxt = Object.keys(types).map(function (k) { return k + ' ' + types[k]; }).join(' · ');
+    return '<div class="brow"><div class="t"><b>' + esc(b.이름) + '</b>' +
+      '<span class="mini">' + esc(typeTxt) + '</span>' +
+      '<span class="r"><em>' + oc + '</em> / ' + rs.length + '실</span></div>' +
+      '<div class="bar"><i style="width:' + pct.toFixed(1) + '%;background:' +
+      (pct >= 60 ? 'var(--point)' : 'var(--warn)') + '"></i></div></div>';
+  }).join('') || '<div class="empty">등록된 호점이 없습니다. 설정에서 호점을 추가해 주세요.</div>';
+
+  /* 수금 도넛 */
+  var 건수 = 완료 + 부분.length + 미납.length;
+  var p완료 = 건수 ? 완료 / 건수 * 100 : 0;
+  var p부분 = 건수 ? 부분.length / 건수 * 100 : 0;
+  var p미납 = 건수 ? 미납.length / 건수 * 100 : 0;
+  var donut = 건수
+    ? '<div class="donut-wrap"><div class="donut">' + donutSvg([
+        [p완료, 'var(--ok)'], [p부분, 'var(--warn)'], [p미납, 'var(--err)']
+      ]) + '<div class="ctr"><b>' + 수금률 + '%</b><span>수금률</span></div></div>' +
+      '<div class="legend">' +
+      lg('var(--ok)', '납부완료', 완료, 수납) +
+      lg('var(--warn)', '부분납부', 부분.length,
+         부분.reduce(function (a, x) { return a + (Number(x.r.입금액) || 0); }, 0)) +
+      lg('var(--err)', '미납', 미납.length,
+         미납.reduce(function (a, x) { return a + (Number(x.r.청구액) || 0); }, 0)) +
+      '</div></div>'
+    : '<div class="empty">이번 달 청구 내역이 없습니다.</div>';
+
+  /* 최근 입금 */
+  var feed = (S.db.입금 || []).slice().reverse().slice(0, 6).map(function (d) {
+    var ok = d.매칭상태 === '자동매칭' || d.매칭상태 === '수동매칭';
+    var c = d.매칭계약id ? (S.db.계약 || []).filter(function (x) { return x.id === d.매칭계약id; })[0] : null;
+    var sub = ok && c ? (ctxOf(c).호점 + ' ' + ctxOf(c).호실 + ' · ' + esc(d.매칭항목 || ''))
+                      : (d.매칭상태 === '월세아님' ? '월세 아님으로 처리' : '매칭 실패 · 수동 지정 필요');
+    return '<div class="fr"><span class="av"' + (ok ? '' : ' style="background:var(--err-bg);color:var(--err)"') + '>' +
+      (ok && c ? esc(String(ctxOf(c).호실).replace(/[^0-9]/g, '').slice(0, 2) || '·') : '?') + '</span>' +
+      '<span class="fx"><b>' + esc(d.입금자명 || '—') + '</b><span>' + sub + '</span></span>' +
+      '<span class="fm"><b>' + won(d.금액) + '</b><span>' + esc(shortTime(d.수신일시)) + '</span></span></div>';
+  }).join('') || '<div class="empty">아직 수신된 입금 내역이 없습니다.</div>';
+
+  $('#s-home').innerHTML =
+    '<h1>오늘 현황</h1>' +
+    '<p class="lead">' + esc(leadText(미납.length + 부분.length, 경과, 마감일)) + '</p>' +
+    '<div class="stats">' + stats + '</div>' +
+    '<div class="dash"><div class="col">' +
+      '<div class="card"><div class="card-h"><b>오늘 처리할 일</b><span class="sp">' + todo.length + '건</span></div>' +
+      '<div class="todo">' + todoHtml + '</div></div>' +
+      '<div class="card"><div class="card-h"><b>호점별 입주 현황</b></div>' + barHtml + '</div>' +
+    '</div><div class="col">' +
+      '<div class="card"><div class="card-h"><b>' + monthLabel() + ' 수금 현황</b><span class="sp">청구 ' + 건수 + '건</span></div>' + donut + '</div>' +
+      '<div class="card"><div class="card-h"><b>최근 입금</b><span class="sp"><span class="badge b-ok">자동 인식 중</span></span></div><div class="feed">' + feed + '</div></div>' +
+    '</div></div>';
+
+  function lg(color, name, cnt, amt) {
+    return '<div class="lg"><i style="background:' + color + '"></i><span class="nm">' + name +
+      '</span><span class="cn">' + cnt + '건</span><span class="vl">' + won(amt) + '</span></div>';
+  }
+}
+
+function leadText(미납건, 경과, 마감일) {
+  var b = S.branch === 'all' ? '전체 ' + branches().length + '개 호점' : branchName(S.branch);
+  if (미납건 === 0) return b + ' · 이번 달 미납이 없습니다.';
+  if (경과 < 0) return b + ' · 월세 마감일(매월 ' + 마감일 + '일)까지 ' + (-경과) + '일 남았습니다. 미납 ' + 미납건 + '건.';
+  return b + ' · 월세 마감일이 ' + 경과 + '일 지났습니다. 미납 ' + 미납건 + '건입니다.';
+}
+
+/** 도넛 — [비율%, 색] 배열을 12시 방향부터 이어 그린다 */
+function donutSvg(parts) {
+  var acc = 0;
+  var arcs = parts.filter(function (p) { return p[0] > 0; }).map(function (p) {
+    var s = '<circle cx="21" cy="21" r="15.9" fill="none" stroke="' + p[1] + '" stroke-width="6" ' +
+      'stroke-dasharray="' + p[0].toFixed(2) + ' ' + (100 - p[0]).toFixed(2) + '" ' +
+      'stroke-dashoffset="' + (25 - acc).toFixed(2) + '" stroke-linecap="butt"></circle>';
+    acc += p[0];
+    return s;
+  }).join('');
+  return '<svg viewBox="0 0 42 42" aria-hidden="true">' +
+    '<circle cx="21" cy="21" r="15.9" fill="none" stroke="var(--track)" stroke-width="6"></circle>' +
+    arcs + '</svg>';
+}
+
+function monthLabel() { return Number(YM.slice(5, 7)) + '월'; }
+function fmtD(v) {
+  if (!v) return '';
+  var d = new Date(v);
+  return isNaN(d) ? String(v) : (d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()));
+}
+function shortD(v) { var s = fmtD(v); return s ? s.slice(2) : ''; }
+function shortTime(v) {
+  if (!v) return '';
+  var d = new Date(v);
+  if (isNaN(d)) return String(v);
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+
+/* ═══════════════════════════════════════════════
+   화면: 계약현황
+   ═══════════════════════════════════════════════ */
+
+function renderContract() {
+  var rs = rooms();
+  var body = rs.map(function (r) {
+    var c = contractOfRoom(r.id);
+    if (!c) {
+      return '<tr><td><b>' + esc(roomPrefix(r) + r.호실명) + '</b></td>' +
+        '<td colspan="8" class="sub" style="text-align:center">— 공실 —</td>' +
+        '<td><span class="badge b-gray">공실</span></td>' +
+        '<td><button class="btn sm" data-newc="' + esc(r.id) + '">입주 등록</button></td></tr>';
+    }
+    var d = daysLeft(c.종료일);
+    var rent = rentOf(c.id, YM);
+    var st = (rent && rent.상태 !== '완료') ? ST_BADGE[rent.상태]
+           : (d !== null && d <= 60 && d >= 0) ? ['b-warn', '만기임박']
+           : ['b-ok', '입주중'];
+    return '<tr>' +
+      '<td><b>' + esc(roomPrefix(r) + r.호실명) + '</b></td>' +
+      '<td>' + esc(c.업체명) + '</td>' +
+      '<td>' + esc(c.계약자명) + '</td>' +
+      '<td class="sub">' + esc(c.연락처) + '</td>' +
+      '<td class="sub">' + shortD(c.시작일) + ' ~ ' + shortD(c.종료일) + '</td>' +
+      '<td class="num">' + won(c.월세) + '</td>' +
+      '<td class="num">' + (Number(c.간판비) ? won(c.간판비) : '<span class="sub">—</span>') + '</td>' +
+      '<td>' + (c.부가세여부 === 'Y' ? '<span class="badge b-blue">과세</span>' : '<span class="badge b-gray">비과세</span>') + '</td>' +
+      '<td class="num"><b>' + won(chargeOf(c)) + '</b></td>' +
+      '<td><span class="badge ' + st[0] + '">' + st[1] + '</span></td>' +
+      '<td><button class="btn sm" data-editc="' + esc(c.id) + '">상세</button></td></tr>';
+  }).join('');
+
+  $('#s-contract').innerHTML =
+    '<h1>계약현황 및 정보</h1>' +
+    '<p class="lead">호실별 계약 정보입니다. 상세에서 퇴실 체크를 하면 모든 정보가 퇴실관리로 넘어갑니다.</p>' +
+    '<div class="card"><div class="filters">' +
+      '<label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
+      '<input type="text" id="ctQ" placeholder="업체명·계약자·호실 검색"></label>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn sm" data-xls="contract"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
+      '<button class="btn sm pri" data-newc=""><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>계약 등록</button>' +
+    '</div><div class="tbl-wrap"><table><thead><tr>' +
+      '<th>호실</th><th>업체명</th><th>계약자</th><th>연락처</th><th>계약기간</th>' +
+      '<th class="num">월세</th><th class="num">간판</th><th>부가세</th><th class="num">청구액</th>' +
+      '<th>상태</th><th></th></tr></thead><tbody id="ctBody">' +
+      (body || '<tr><td colspan="11" class="empty">등록된 호실이 없습니다. 설정에서 호점·호실을 먼저 추가해 주세요.</td></tr>') +
+      '</tbody></table></div></div>';
+
+  var q = $('#ctQ');
+  if (q) q.addEventListener('input', function () {
+    var v = q.value.trim();
+    [].forEach.call($('#ctBody').rows, function (tr) {
+      tr.style.display = !v || tr.textContent.indexOf(v) >= 0 ? '' : 'none';
+    });
+  });
+}
+
+/* ═══════════════════════════════════════════════
+   화면: 월세 체크
+   ═══════════════════════════════════════════════ */
+
+function renderRent() {
+  var 연 = today.getFullYear();
+  var act = activeContracts();
+
+  // 기본은 올해 1월부터지만, 지난해 미납이 남아 있으면 그 달부터 보여준다
+  var 시작YM = 연 + '-01';
+  act.forEach(function (c) {
+    var d = oldestDue(c.id);
+    if (d && String(d.년월) < 시작YM) 시작YM = String(d.년월);
+  });
+  var months = [];
+  var my = Number(시작YM.slice(0, 4)), mm = Number(시작YM.slice(5, 7));
+  while (my < today.getFullYear() || (my === today.getFullYear() && mm <= today.getMonth() + 1)) {
+    months.push(my + '-' + pad2(mm));
+    mm++; if (mm > 12) { mm = 1; my++; }
+  }
+
+  var head = '<th>호실 / 업체명</th><th class="num">청구액</th>' + months.map(function (ym) {
+    var 라벨 = ym.slice(0, 4) === String(연) ? Number(ym.slice(5, 7)) + '월'
+                                            : ym.slice(2, 4) + '.' + Number(ym.slice(5, 7)) + '월';
+    return '<th class="mon' + (ym === YM ? ' cur' : '') + '">' + 라벨 + '</th>';
+  }).join('');
+
+  var body = act.map(function (c) {
+    var t = ctxOf(c), 청구 = chargeOf(c);
+    var cells = months.map(function (ym) {
+      var r = rentOf(c.id, ym);
+      if (!r) return '<td class="mon"><span class="mk n">·</span></td>';
+      var 입금 = Number(r.입금액) || 0, 액 = Number(r.청구액) || 0;
+      var k = r.상태 === '완료' ? 'o' : r.상태 === '부분' ? 'p' : 'x';
+      var diff = k === 'o' && 입금 !== 액;
+      var sub = 입금 > 0
+        ? '<span class="cell-amt' + (diff || k === 'p' ? ' bad' : '') + '">' + won(입금) + '</span>' : '';
+      return '<td class="mon"><span class="mk ' + k + (diff ? ' diff' : '') + '" data-rent="' + esc(r.id) + '">' +
+        (k === 'o' ? 'O' : k === 'p' ? '△' : 'X') + '</span>' + sub + '</td>';
+    }).join('');
+    return '<tr><td><b>' + esc(roomLabel(c)) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
+      '<td class="num">' + won(청구) + '</td>' + cells + '</tr>';
+  }).join('');
+
+  var 미납수 = act.filter(function (c) { return !!oldestDue(c.id); }).length;
+
+  $('#s-rent').innerHTML =
+    '<h1>월세 체크</h1>' +
+    '<p class="lead">입금 문자가 들어오면 해당 칸이 자동으로 채워집니다. 청구액과 입금액이 다르면 빨간 테두리로 표시됩니다. 칸을 누르면 직접 고칠 수 있습니다.</p>' +
+    '<div class="card"><div class="filters">' +
+      '<span class="sub" style="font-size:12.5px">' + 연 + '년</span>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn sm" data-xls="rent"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
+      '<button class="btn sm pri" id="sendLate"' + (미납수 ? '' : ' disabled') + '>' +
+      '<svg viewBox="0 0 24 24"><path d="M8 10h8M8 14h5"/><path d="M21 12a9 9 0 1 1-3.2-6.9L21 8"/></svg>미납 문자 발송 (' + 미납수 + ')</button>' +
+    '</div><div class="tbl-wrap"><table class="pay-tbl"><thead><tr>' + head + '</tr></thead>' +
+    '<tbody>' + (body || '<tr><td colspan="' + (months.length + 2) + '" class="empty">입주중인 계약이 없습니다.</td></tr>') + '</tbody></table></div>' +
+    '<div class="legend-row">' +
+      '<span><i class="mk o" style="width:18px;height:18px;font-size:10px">O</i> 납부완료</span>' +
+      '<span><i class="mk p" style="width:18px;height:18px;font-size:10px">△</i> 부분납부</span>' +
+      '<span><i class="mk x" style="width:18px;height:18px;font-size:10px">X</i> 미납</span>' +
+      '<span><i class="mk o diff" style="width:18px;height:18px;font-size:10px">O</i> 청구액과 입금액 불일치</span>' +
+      '<span style="margin-left:auto">마감일 매월 ' + ((S.db.설정 || {}).월세마감일 || 1) + '일 · 마감+' +
+      ((S.db.설정 || {}).독촉시작일 || 3) + '일부터 ' + ((S.db.설정 || {}).독촉간격일 || 2) + '일 간격 자동 발송</span>' +
+    '</div></div>';
+}
+
+/* ═══════════════════════════════════════════════
+   화면: 입금 관리
+   ═══════════════════════════════════════════════ */
+
+function renderDeposit() {
+  var list = (S.db.입금 || []).slice().reverse();
+  var 미매칭 = list.filter(function (d) { return d.매칭상태 === '미매칭'; });
+  var 자동 = list.filter(function (d) { return d.매칭상태 === '자동매칭'; });
+
+  var cards = list.slice(0, 40).map(function (d) {
+    var ok = d.매칭상태 === '자동매칭' || d.매칭상태 === '수동매칭';
+    var none = d.매칭상태 === '미매칭';
+    var ic = none ? 'ic-r' : ok ? 'ic-g' : 'ic-w';
+    var icon = ok ? '<path d="M20 6 9 17l-5-5"/>'
+                  : '<path d="M12 8v5"/><path d="M12 17h.01"/><circle cx="12" cy="12" r="9"/>';
+    var c = d.매칭계약id ? (S.db.계약 || []).filter(function (x) { return x.id === d.매칭계약id; })[0] : null;
+
+    var mt = none
+      ? '<div class="mt"><span class="badge b-err">매칭 실패</span>' +
+        '<span class="sub">계약자 명단에서 “' + esc(d.입금자명) + '”을 찾지 못했습니다</span></div>' +
+        '<div class="mt">' + rentSelect(d.id) +
+        '<button class="btn sm pri" data-match="' + esc(d.id) + '">지정</button>' +
+        '<button class="btn sm" data-notrent="' + esc(d.id) + '">월세 아님</button></div>'
+      : d.매칭상태 === '월세아님'
+      ? '<div class="mt"><span class="badge b-gray">월세 아님</span></div>'
+      : '<div class="mt"><span class="badge b-ok">' + esc(d.매칭상태) + '</span>' +
+        (c ? '<span class="sub">' + esc(ctxOf(c).호점 + ' ' + ctxOf(c).호실 + ' ' + (c.업체명 || '')) + '</span>' +
+             '<span class="ar">→</span><span><b>' + esc(d.매칭항목 || '') + '</b></span>' : '') + '</div>';
+
+    return '<div class="sms"><span class="st ' + ic + '"><svg viewBox="0 0 24 24">' + icon + '</svg></span>' +
+      '<div class="bd"><div class="amt">' + won(d.금액) + '원 <span class="tm">' +
+      esc(shortTime(d.수신일시)) + (d.은행 ? ' · ' + esc(d.은행) : '') + '</span></div>' +
+      '<div class="raw">' + esc(d.원문 || '') + '</div>' + mt + '</div></div>';
+  }).join('') || '<div class="empty">아직 수신된 입금 문자가 없습니다.<br>관리자 폰의 문자 전달 앱 설정을 확인해 주세요.</div>';
+
+  var 합계 = list.reduce(function (a, d) { return a + (Number(d.금액) || 0); }, 0);
+  var 성공률 = list.length ? Math.round(자동.length / list.length * 1000) / 10 : 0;
+
+  $('#s-deposit').innerHTML =
+    '<h1>입금 관리</h1>' +
+    '<p class="lead">관리자 휴대폰에 도착한 은행 입금 문자를 읽어 입금자명과 금액으로 호실을 자동 매칭합니다.</p>' +
+    '<div class="dep"><div class="card">' +
+      '<div class="card-h"><b>수신된 입금 문자</b><span class="sp">' +
+      (미매칭.length ? '<span class="badge b-err">미매칭 ' + 미매칭.length + '</span>' : '') +
+      '<span class="badge b-ok">자동매칭 ' + 자동.length + '</span></span></div>' + cards +
+    '</div><div class="col">' +
+      '<div class="card"><div class="card-h"><b>요약</b></div>' +
+        kv('수신 문자', list.length + '건') +
+        kv('자동 매칭 성공', '<span style="color:var(--ok)">' + 자동.length + '건 (' + 성공률 + '%)</span>') +
+        kv('수동 지정 필요', '<span style="color:var(--err)">' + 미매칭.length + '건</span>') +
+        kv('입금 합계', won(합계) + '원') +
+      '</div>' +
+      '<div class="card"><div class="card-h"><b>매칭 규칙</b></div><div class="rule">' +
+        '아래 순서로 자동 판정하고, 어느 것에도 걸리지 않으면 여기에 쌓입니다.<ol>' +
+        '<li>입금자명 = <b>업체명</b> 또는 <b>계약자명</b></li>' +
+        '<li>금액 = <b>전기료 청구액</b>과 일치 → 전기료 납부완료</li>' +
+        '<li>금액 = 월세 <b>청구액</b>과 일치 → 납부완료</li>' +
+        '<li>금액이 부족 → <b>부분납부</b>로 기록</li>' +
+        '<li>모두 불일치 → <b>매칭 실패</b></li></ol></div></div>' +
+    '</div></div>';
+
+  function rentSelect(depId) {
+    var opts = '';
+    activeContracts().forEach(function (c) {
+      var t = ctxOf(c);
+      (S.db.월세 || []).filter(function (r) {
+        return r.계약id === c.id && r.상태 !== '완료' &&
+               Number(r.청구액) > 0 && String(r.년월) <= YM;
+      }).sort(function (a, b) { return String(a.년월) < String(b.년월) ? -1 : 1; })
+        .forEach(function (r) {
+          opts += '<option value="' + esc(r.id) + '">' +
+            esc(t.호점 + ' ' + t.호실 + ' ' + (c.업체명 || '')) +
+            ' — ' + esc(String(r.년월)) + ' (' + esc(r.상태) + ')</option>';
+        });
+    });
+    return '<select data-rentsel="' + esc(depId) + '" style="height:32px">' +
+      '<option value="">호실 직접 지정…</option>' + opts + '</select>';
+  }
+}
+
+function kv(k, v) {
+  return '<div class="kv"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>';
+}
+
+/* ═══════════════════════════════════════════════
+   화면: 냉난방기 정산
+   ═══════════════════════════════════════════════ */
+
+function renderPower() {
+  var 단가 = Number((S.db.설정 || {}).전기단가 || 200);
+  var 대상월 = S.powerYm || prevYm();
+  var act = activeContracts();
+
+  var body = act.map(function (c) {
+    var t = ctxOf(c);
+    var cur = (S.db.전기 || []).filter(function (x) { return x.계약id === c.id && x.년월 === 대상월; })[0];
+    var prev = (S.db.전기 || []).filter(function (x) { return x.계약id === c.id && x.년월 < 대상월; })
+      .sort(function (a, b) { return a.년월 < b.년월 ? 1 : -1; })[0];
+    var 이전 = cur ? Number(cur.이전KW) : (prev ? Number(prev.현재KW) : 0);
+    var 현재 = cur ? Number(cur.현재KW) : '';
+    var 사용 = cur ? Number(cur.사용량) : '';
+    var 금액 = cur ? Number(cur.청구액) : '';
+    return '<tr data-pc="' + esc(c.id) + '">' +
+      '<td><b>' + esc(roomLabel(c)) + '</b></td><td>' + esc(c.업체명) + '</td>' +
+      '<td class="num"><input type="number" step="0.1" class="pw-prev" value="' + 이전 + '" style="width:92px;text-align:right"></td>' +
+      '<td class="num"><input type="number" step="0.1" class="pw-cur" value="' + 현재 + '" style="width:92px;text-align:right"></td>' +
+      '<td class="num pw-use">' + (사용 === '' ? '<span class="sub">—</span>' : 사용.toFixed(1) + ' <span class="mini">KW</span>') + '</td>' +
+      '<td class="num pw-amt">' + (금액 === '' ? '<span class="sub">—</span>' : '<b>' + won(금액) + '</b>') + '</td>' +
+      '<td>' + (cur && cur.문자발송일 ? '<span class="badge b-blue">발송됨</span>' : '<span class="badge b-gray">대기</span>') + '</td>' +
+      '<td>' + (cur ? (cur.납부여부 === 'Y' ? '<span class="badge b-ok">납부</span>' : '<span class="badge b-err">미납</span>') : '<span class="sub">—</span>') + '</td>' +
+      '</tr>';
+  }).join('');
+
+  var actIds = {};
+  act.forEach(function (c) { actIds[c.id] = 1; });
+  // 표에 보이는 기준(현재 호점·입주중)과 발송 대상을 일치시킨다
+  var 발송대상 = (S.db.전기 || []).filter(function (x) {
+    return actIds[x.계약id] && x.년월 === 대상월 && !x.문자발송일 && Number(x.청구액) > 0;
+  }).length;
+
+  $('#s-power').innerHTML =
+    '<h1>냉난방기 정산관리</h1>' +
+    '<p class="lead">월말 검침값만 넣으면 사용량과 청구액이 자동 계산됩니다. 저장한 뒤 문자를 보냅니다.</p>' +
+    '<div class="card"><div class="filters">' +
+      '<input type="month" id="pwYm" value="' + 대상월 + '" style="height:34px">' +
+      '<span class="sub" style="font-size:12.5px">단가</span>' +
+      '<input type="number" id="pwRate" value="' + 단가 + '" style="width:82px">' +
+      '<span class="sub" style="font-size:12.5px">원 / KW</span>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn sm" data-xls="power"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
+      '<button class="btn sm" id="pwSave">검침값 저장</button>' +
+      '<button class="btn sm pri" id="pwSend"' + (발송대상 ? '' : ' disabled') + '>청구 문자 발송 (' + 발송대상 + ')</button>' +
+    '</div><div class="tbl-wrap"><table><thead><tr>' +
+      '<th>호실</th><th>업체명</th><th class="num">이전 검침</th><th class="num">현재 검침</th>' +
+      '<th class="num">사용량</th><th class="num">청구액</th><th>문자</th><th>납부</th>' +
+      '</tr></thead><tbody id="pwBody">' +
+      (body || '<tr><td colspan="8" class="empty">입주중인 계약이 없습니다.</td></tr>') +
+      '</tbody></table></div></div>';
+
+  var recalc = function () {
+    var rate = Number($('#pwRate').value) || 0;
+    [].forEach.call(document.querySelectorAll('#pwBody tr[data-pc]'), function (tr) {
+      var p = Number(tr.querySelector('.pw-prev').value) || 0;
+      var c = tr.querySelector('.pw-cur').value;
+      if (c === '') {
+        tr.querySelector('.pw-use').innerHTML = '<span class="sub">—</span>';
+        tr.querySelector('.pw-amt').innerHTML = '<span class="sub">—</span>';
+        return;
+      }
+      var use = Math.round((Number(c) - p) * 10) / 10;
+      tr.querySelector('.pw-use').innerHTML = use.toFixed(1) + ' <span class="mini">KW</span>';
+      tr.querySelector('.pw-amt').innerHTML = '<b>' + won(Math.round(use * rate)) + '</b>';
+    });
+  };
+  var pwSec = $('#s-power');
+  if (!pwSec.dataset.wired) {   // 렌더마다 리스너가 쌓이는 것 방지
+    pwSec.dataset.wired = '1';
+    pwSec.addEventListener('input', function (e) {
+      if (e.target.matches('.pw-prev,.pw-cur,#pwRate')) recalc();
+    });
+  }
+  $('#pwYm').addEventListener('change', function () { S.powerYm = this.value; renderPower(); });
+}
+
+function prevYm() {
+  var d = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  return ymOf(d);
+}
+
+/* ═══════════════════════════════════════════════
+   화면: 만기도래 / 부가세 / 매장 / 퇴실 / 고객 / 설정
+   ═══════════════════════════════════════════════ */
+
+function renderExpire() {
+  var d1 = Number((S.db.설정 || {}).만기알림1 || 60);
+  var list = activeContracts().map(function (c) { return { c: c, d: daysLeft(c.종료일) }; })
+    .filter(function (x) { return x.d !== null && x.d >= 0 && x.d <= d1; })
+    .sort(function (a, b) { return a.d - b.d; });
+
+  var body = list.map(function (x) {
+    var t = ctxOf(x.c);
+    var cls = x.d <= 14 ? 'b-err' : x.d <= 30 ? 'b-warn' : 'b-blue';
+    return '<tr><td><span class="badge ' + cls + '">D-' + x.d + '</span></td>' +
+      '<td>' + esc(t.호점) + '</td><td><b>' + esc(t.호실) + '</b></td>' +
+      '<td>' + esc(x.c.업체명) + '</td><td>' + esc(x.c.계약자명) + '</td>' +
+      '<td class="sub">' + fmtD(x.c.종료일) + '</td>' +
+      '<td class="num">' + won(x.c.월세) + '</td>' +
+      '<td><button class="btn sm pri" data-editc="' + esc(x.c.id) + '">연장 등록</button></td></tr>';
+  }).join('');
+
+  $('#s-expire').innerHTML =
+    '<h1>만기도래 현황판</h1>' +
+    '<p class="lead">만기 ' + d1 + '일 전과 ' + ((S.db.설정 || {}).만기알림2 || 45) +
+    '일 전에 임차인 문자가 자동으로 나갑니다. 계약을 연장하면 목록에서 자동으로 빠집니다.</p>' +
+    '<div class="card"><div class="card-h"><b>' + d1 + '일 이내 만기</b><span class="sp">' + list.length + '실</span></div>' +
+    '<div class="tbl-wrap"><table><thead><tr><th>남은 기간</th><th>호점</th><th>호실</th><th>업체명</th>' +
+    '<th>계약자</th><th>만기일</th><th class="num">월세</th><th></th></tr></thead><tbody>' +
+    (body || '<tr><td colspan="8" class="empty">만기가 임박한 계약이 없습니다.</td></tr>') +
+    '</tbody></table></div></div>';
+}
+
+function renderVat() {
+  var rate = Number((S.db.설정 || {}).부가세율 || 10);
+  var byMonth = {};
+  (S.db.월세 || []).forEach(function (r) {
+    var c = (S.db.계약 || []).filter(function (x) { return x.id === r.계약id; })[0];
+    if (!c) return;
+    var room = roomById(c.호실id);
+    if (!room || !inBranch(room.호점id)) return;
+    var m = byMonth[r.년월] || (byMonth[r.년월] = { 과세: 0, 공급: 0, 부가: 0, 비과세: 0 });
+    var 청구 = Number(r.청구액) || 0;
+    if (c.부가세여부 === 'Y') {
+      var 공급 = Math.round(청구 / (1 + rate / 100));
+      m.과세++; m.공급 += 공급; m.부가 += 청구 - 공급;
+    } else m.비과세 += 청구;
+  });
+
+  var keys = Object.keys(byMonth).sort();
+  var body = keys.map(function (ym) {
+    var m = byMonth[ym];
+    var 지남 = ym < YM;
+    return '<tr><td><b>' + ym + '</b></td><td class="num">' + m.과세 + '실</td>' +
+      '<td class="num">' + won(m.공급) + '</td><td class="num"><b>' + won(m.부가) + '</b></td>' +
+      '<td class="num">' + won(m.공급 + m.부가) + '</td><td class="num sub">' + won(m.비과세) + '</td>' +
+      '<td>' + (지남 ? '<span class="badge b-ok">확정</span>' : '<span class="badge b-warn">집계중</span>') + '</td></tr>';
+  }).join('');
+
+  var 올해 = keys.filter(function (k) { return k.slice(0, 4) === String(today.getFullYear()); });
+  var 상반기 = 올해.filter(function (k) { return Number(k.slice(5, 7)) <= 6; })
+    .reduce(function (a, k) { return a + byMonth[k].부가; }, 0);
+  var 하반기 = 올해.filter(function (k) { return Number(k.slice(5, 7)) >= 7; })
+    .reduce(function (a, k) { return a + byMonth[k].부가; }, 0);
+
+  $('#s-vat').innerHTML =
+    '<h1>부가세 신고</h1>' +
+    '<p class="lead">과세 호실의 월별 부가세를 자동으로 합산합니다. 세금계산서 발행 참고용입니다.</p>' +
+    '<div class="stats" style="grid-template-columns:repeat(2,1fr)">' +
+      statCard('ic-p', '<path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/>', today.getFullYear() + '년 1기 (1~6월)', won(상반기) + '<small>원</small>', '') +
+      statCard('ic-g', '<path d="M3 17l6-6 4 4 7-7"/><path d="M14 8h6v6"/>', today.getFullYear() + '년 2기 (7~12월)', won(하반기) + '<small>원</small>', '') +
+    '</div>' +
+    '<div class="card"><div class="card-h"><b>월별 부가세 집계</b>' +
+    '<button class="btn sm" style="margin-left:auto" data-xls="vat">엑셀</button></div>' +
+    '<div class="tbl-wrap"><table><thead><tr><th>월</th><th class="num">과세 호실</th>' +
+    '<th class="num">공급가액</th><th class="num">부가세</th><th class="num">합계</th>' +
+    '<th class="num">비과세 매출</th><th>상태</th></tr></thead><tbody>' +
+    (body || '<tr><td colspan="7" class="empty">집계할 월세 내역이 없습니다.</td></tr>') +
+    '</tbody></table></div></div>';
+}
+
+function statCard(ic, path, lb, v, d) {
+  return '<div class="card stat"><span class="ic ' + ic + '"><svg viewBox="0 0 24 24">' + path +
+    '</svg></span><div><div class="lb">' + lb + '</div><div class="v">' + v + '</div>' +
+    (d ? '<div class="d">' + d + '</div>' : '') + '</div></div>';
+}
+
+function renderStore() {
+  var list = (S.db.오더 || []).filter(function (o) { return inBranch(o.호점id); }).slice().reverse();
+  var body = list.map(function (o) {
+    return '<tr><td class="sub">' + esc(shortTime(o.작성일)) + '</td>' +
+      '<td>' + esc(branchName(o.호점id)) + '</td><td>' + esc(o.내용) + '</td>' +
+      '<td>' + esc(o.담당자명) + '</td>' +
+      '<td>' + (o.발송일 ? '<span class="badge b-blue">발송됨</span>' :
+        '<button class="btn sm pri" data-sendorder="' + esc(o.id) + '">알림 발송</button>') + '</td>' +
+      '<td>' + (o.완료일 ? '<span class="badge b-ok">완료 ' + esc(shortTime(o.완료일)) + '</span>' :
+        (o.발송일 ? '<button class="btn sm" data-doneorder="' + esc(o.id) + '">완료 체크</button>' :
+                    '<span class="badge b-gray">대기</span>')) + '</td></tr>';
+  }).join('');
+  var 완료 = list.filter(function (o) { return !!o.완료일; }).length;
+
+  $('#s-store').innerHTML =
+    '<h1>매장관리</h1>' +
+    '<p class="lead">청소·비품 오더를 작성해 담당자에게 문자로 보내고, 처리 완료를 확인합니다.</p>' +
+    '<div class="card"><div class="card-h"><b>오더 목록</b>' +
+    '<span class="sp">완료 ' + 완료 + ' / ' + list.length + '건</span>' +
+    '<button class="btn sm pri" id="newOrder"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>오더 작성</button></div>' +
+    '<div class="tbl-wrap"><table><thead><tr><th>일시</th><th>호점</th><th>내용</th><th>담당</th>' +
+    '<th>발송</th><th>처리</th></tr></thead><tbody>' +
+    (body || '<tr><td colspan="6" class="empty">등록된 오더가 없습니다.</td></tr>') +
+    '</tbody></table></div></div>';
+}
+
+function renderOut() {
+  var list = (S.db.계약 || []).filter(function (c) {
+    var r = roomById(c.호실id);
+    return c.상태 === '퇴실' && r && inBranch(r.호점id);
+  }).sort(function (a, b) { return (b.퇴실일 || '') > (a.퇴실일 || '') ? 1 : -1; });
+
+  var body = list.map(function (c) {
+    var t = ctxOf(c);
+    var s = (S.db.퇴실정산 || []).filter(function (x) { return x.계약id === c.id; })[0];
+    return '<tr><td class="sub">' + fmtD(c.퇴실일) + '</td><td>' + esc(t.호점) + '</td>' +
+      '<td><b>' + esc(t.호실) + '</b></td><td>' + esc(c.업체명) + '</td><td>' + esc(c.계약자명) + '</td>' +
+      '<td class="sub">' + shortD(c.시작일) + ' ~ ' + shortD(c.종료일) + '</td>' +
+      '<td class="num">' + won(c.예치금) + '</td>' +
+      '<td>' + (s ? '<span class="badge b-ok">반환 ' + won(s.반환액) + '원</span>' :
+        '<button class="btn sm pri" data-settle="' + esc(c.id) + '">정산</button>') + '</td></tr>';
+  }).join('');
+
+  $('#s-out').innerHTML =
+    '<h1>퇴실관리</h1>' +
+    '<p class="lead">계약현황에서 퇴실 체크를 하면 이곳으로 넘어옵니다. 예치금에서 차감할 항목을 넣으면 반환액이 계산됩니다.</p>' +
+    '<div class="card"><div class="card-h"><b>퇴실자 목록</b><span class="sp">' + list.length + '건</span>' +
+    '<button class="btn sm" style="margin-left:auto" data-xls="out">엑셀</button></div>' +
+    '<div class="tbl-wrap"><table><thead><tr><th>퇴실일</th><th>호점</th><th>호실</th><th>업체명</th>' +
+    '<th>계약자</th><th>계약기간</th><th class="num">예치금</th><th>정산</th></tr></thead><tbody>' +
+    (body || '<tr><td colspan="8" class="empty">퇴실 처리된 계약이 없습니다.</td></tr>') +
+    '</tbody></table></div></div>';
+}
+
+function renderCust() {
+  var notices = (S.db.공지 || []).filter(function (n) { return !n.호점id || inBranch(n.호점id); })
+    .slice().reverse();
+  var nBody = notices.map(function (n) {
+    return '<tr><td class="sub">' + shortD(n.작성일) + '</td>' +
+      '<td>' + (n.호점id ? '<span class="badge b-blue">' + esc(branchName(n.호점id)) + '</span>' :
+        '<span class="badge b-gray">전체</span>') + '</td>' +
+      '<td>' + esc(n.제목) + '</td>' +
+      '<td>' + (n.발송여부 === 'Y' ? '<span class="badge b-ok">게시중</span>' :
+        '<span class="badge b-gray">임시</span>') + '</td></tr>';
+  }).join('');
+
+  var links = activeContracts().map(function (c) {
+    var url = c.입주자토큰 ? CONFIG.TENANT_BASE + '?t=' + c.입주자토큰 : '';
+    return '<tr><td><b>' + esc(roomLabel(c)) + '</b></td>' +
+      '<td>' + esc(c.업체명) + '</td>' +
+      '<td>' + (url ? '<span class="badge b-ok">발급됨</span>' : '<span class="badge b-gray">없음</span>') + '</td>' +
+      '<td style="text-align:right">' + (url
+        ? '<button class="btn sm" data-copylink="' + esc(url) + '">링크 복사</button>' +
+          '<button class="btn sm" data-revoke="' + esc(c.id) + '" style="margin-left:6px">차단</button>'
+        : '<button class="btn sm pri" data-issue="' + esc(c.id) + '">링크 발급</button>') + '</td></tr>';
+  }).join('');
+
+  var 예약 = (S.db.예약 || []).filter(function (r) {
+    return inBranch(r.호점id) && r.날짜 >= fmtD(today) && r.상태 !== '취소';
+  }).sort(function (a, b) { return (a.날짜 + a.시작) < (b.날짜 + b.시작) ? -1 : 1; }).slice(0, 10);
+  var bBody = 예약.map(function (r) {
+    return '<tr><td class="sub">' + esc(r.날짜) + '</td><td>' + esc(r.시작) + ' ~ ' + esc(r.종료) + '</td>' +
+      '<td>' + esc(r.회의실) + '</td></tr>';
+  }).join('');
+
+  $('#s-cust').innerHTML =
+    '<h1>고객·공지</h1>' +
+    '<p class="lead">입주자는 로그인 없이 호실 링크로 들어옵니다. 퇴실하면 링크를 차단하세요.</p>' +
+    '<div class="dep"><div class="col">' +
+      '<div class="card"><div class="card-h"><b>공지사항</b>' +
+      '<button class="btn sm pri" style="margin-left:auto" id="newNotice">공지 작성</button></div>' +
+      '<div class="tbl-wrap"><table><thead><tr><th>등록일</th><th>대상</th><th>제목</th><th>상태</th></tr></thead>' +
+      '<tbody>' + (nBody || '<tr><td colspan="4" class="empty">등록된 공지가 없습니다.</td></tr>') + '</tbody></table></div></div>' +
+      '<div class="card"><div class="card-h"><b>입주자 링크</b>' +
+      '<span class="sp">문자로 보내면 됩니다. 퇴실 시 차단하세요.</span></div>' +
+      '<div class="tbl-wrap"><table><thead><tr><th>호실</th><th>업체명</th><th>상태</th><th></th></tr></thead>' +
+      '<tbody>' + (links || '<tr><td colspan="4" class="empty">입주중인 계약이 없습니다.</td></tr>') + '</tbody></table></div></div>' +
+    '</div><div class="col">' +
+      '<div class="card"><div class="card-h"><b>미팅룸 예약</b><span class="sp">다가오는 예약</span></div>' +
+      '<div class="tbl-wrap"><table><thead><tr><th>날짜</th><th>시간</th><th>회의실</th></tr></thead>' +
+      '<tbody>' + (bBody || '<tr><td colspan="3" class="empty">예약이 없습니다.</td></tr>') + '</tbody></table></div></div>' +
+    '</div></div>';
+}
+
+function renderSetting() {
+  var s = S.db.설정 || {};
+  var FIELDS = [
+    ['월세마감일', '월세 마감일 (매월 며칠)'], ['독촉시작일', '1차 안내 (마감 +N일)'],
+    ['독촉간격일', '재발송 간격 (일)'], ['독촉최대횟수', '최대 발송 횟수'],
+    ['발송금지시작시', '야간 발송 차단 시작 (시)'], ['발송금지종료시', '야간 발송 차단 종료 (시)'],
+    ['만기알림1', '만기 1차 알림 (N일 전)'], ['만기알림2', '만기 2차 알림 (N일 전)'],
+    ['전기단가', '전기 단가 (원/KW)'], ['전기독촉간격일', '전기료 재발송 간격 (일)'],
+    ['부가세율', '부가세율 (%)'], ['입금계좌', '문자에 넣을 입금계좌'],
+    ['문의번호', '문자에 넣을 문의 번호'], ['문자발송사용', '실제 문자 발송 (Y / N)'],
+    ['AI자동인식사용', '계약서 AI 자동 인식 (Y / N)']
+  ];
+  var form = FIELDS.map(function (f) {
+    return '<label class="fld"><span>' + f[1] + '</span>' +
+      '<input type="text" data-set="' + f[0] + '" value="' + esc(s[f[0]] || '') + '"></label>';
+  }).join('');
+
+  var bList = branches().map(function (b) {
+    var rs = (S.db.호실 || []).filter(function (r) { return r.호점id === b.id; });
+    var 입주 = rs.filter(function (r) { return !!contractOfRoom(r.id); }).length;
+    return '<tr><td><b>' + esc(b.이름) + '</b>' +
+      (b.사용여부 === 'N' ? ' <span class="badge b-gray">미사용</span>' : '') +
+      (b.담당자명 ? '<span class="mini" style="display:block">담당 ' + esc(b.담당자명) + '</span>' : '') +
+      '</td>' +
+      '<td class="num">' + rs.length + '실</td>' +
+      '<td class="num sub">입주 ' + 입주 + '</td>' +
+      '<td style="text-align:right">' +
+      '<button class="btn sm" data-rooms="' + esc(b.id) + '">호실 관리</button>' +
+      '<button class="btn sm" data-editb="' + esc(b.id) + '" style="margin-left:6px">수정</button>' +
+      '</td></tr>';
+  }).join('') || '<tr><td colspan="4" class="empty">등록된 호점이 없습니다. 아래 «호점 추가»부터 시작하세요.</td></tr>';
+
+  $('#s-setting').innerHTML =
+    '<h1>설정</h1><p class="lead">납부 마감일·알림 주기·문자 문구를 관리합니다.</p>' +
+    '<div class="dep"><div class="col">' +
+      '<div class="card"><div class="card-h"><b>납부 및 알림</b>' +
+      '<button class="btn sm pri" style="margin-left:auto" id="saveSet">저장</button></div>' +
+      '<div class="modal-b"><div class="fgrid">' + form + '</div>' +
+      '<p class="mini" style="margin-top:14px;line-height:1.8">' +
+      '문자발송사용을 <b>N</b>으로 두면 실제 문자는 나가지 않고 기록만 남습니다. ' +
+      '문구와 대상이 맞는지 확인한 뒤 <b>Y</b>로 바꾸세요.</p></div></div>' +
+    '</div><div class="col">' +
+      '<div class="card"><div class="card-h"><b>호점 · 호실</b>' +
+      '<button class="btn sm pri" style="margin-left:auto" data-editb=""><svg viewBox="0 0 24 24">' +
+      '<path d="M12 5v14M5 12h14"/></svg>호점 추가</button></div>' +
+      '<div class="tbl-wrap"><table><thead><tr><th>호점</th><th class="num">호실</th>' +
+      '<th class="num">현황</th><th></th></tr></thead><tbody>' + bList + '</tbody></table></div></div>' +
+      '<div class="card"><div class="card-h"><b>내 계정</b></div>' +
+      kv('이름', esc(S.me.이름)) + kv('권한', esc(S.me.권한)) +
+      '<div style="padding:13px 16px"><button class="btn sm" id="pwChange">비밀번호 변경</button></div></div>' +
+    '</div></div>';
+}
+
+/* ═══════════════════════════════════════════════
+   라우팅
+   ═══════════════════════════════════════════════ */
+
+var TITLES = {
+  home: '홈', contract: '계약현황', expire: '만기도래', rent: '월세 체크',
+  deposit: '입금 관리', power: '냉난방기 정산', vat: '부가세 신고',
+  store: '매장관리', out: '퇴실관리', cust: '고객·공지', setting: '설정'
+};
+var RENDER = {
+  home: renderHome, contract: renderContract, expire: renderExpire, rent: renderRent,
+  deposit: renderDeposit, power: renderPower, vat: renderVat,
+  store: renderStore, out: renderOut, cust: renderCust, setting: renderSetting
+};
+
+function go(s) {
+  if (!TITLES[s]) return;
+  S.screen = s;
+  history.replaceState(null, '', '#' + s);
+  document.querySelectorAll('.screen').forEach(function (el) {
+    el.classList.toggle('on', el.id === 's-' + s);
+  });
+  document.querySelectorAll('#nav a').forEach(function (a) {
+    a.classList.toggle('on', a.dataset.s === s);
+  });
+  document.querySelectorAll('#tabbar a').forEach(function (a) {
+    a.classList.toggle('on', a.dataset.s === s);
+  });
+  $('#topTitle').textContent = TITLES[s];
+  try { RENDER[s](); } catch (err) {
+    $('#s-' + s).innerHTML = '<div class="card"><div class="empty">화면을 그리지 못했습니다.<br>' +
+      esc(err.message) + '</div></div>';
+  }
+  $('#content').scrollTop = 0;
+  closeSide();
+}
+
+function paintChrome() {
+  $('#meName').textContent = S.me.이름;
+  $('#meRole').textContent = S.me.권한 + (S.me.담당호점id ? ' · ' + branchName(S.me.담당호점id) : ' · 전체');
+  $('#topDate').textContent = today.getFullYear() + '년 ' + (today.getMonth() + 1) + '월 ' +
+    today.getDate() + '일 (' + '일월화수목금토'[today.getDay()] + ')';
+
+  var bs = branches();
+  if (bs.length === 1) S.branch = bs[0].id;
+  else if (S.branch !== 'all' && !bs.some(function (b) { return b.id === S.branch; })) S.branch = 'all';
+  // 다시 그릴 때 선택 상태를 잃지 않도록 S.branch 기준으로 강조한다
+  $('#branchSeg').innerHTML =
+    (bs.length > 1 ? '<button data-b="all"' + (S.branch === 'all' ? ' class="on"' : '') + '>전체</button>' : '') +
+    bs.map(function (b) {
+      return '<button data-b="' + esc(b.id) + '"' + (b.id === S.branch ? ' class="on"' : '') + '>' +
+        esc(b.이름) + '</button>';
+    }).join('');
+
+  var act = activeContracts();
+  var 미납 = act.filter(function (c) { var r = rentOf(c.id, YM); return r && r.상태 !== '완료'; }).length;
+  var 미매칭 = (S.db.입금 || []).filter(function (d) { return d.매칭상태 === '미매칭'; }).length;
+  var 만기 = act.filter(function (c) { var d = daysLeft(c.종료일); return d !== null && d >= 0 && d <= 60; }).length;
+  var 오더 = (S.db.오더 || []).filter(function (o) { return !o.발송일 && inBranch(o.호점id); }).length;
+
+  setCnt('#cntContract', act.length, false);
+  setCnt('#cntExpire', 만기, false);
+  setCnt('#cntRent', 미납, true);
+  setCnt('#cntDeposit', 미매칭, true);
+  setCnt('#cntStore', 오더, false);
+  setBdg('#bdgRent', 미납);
+  setBdg('#bdgDeposit', 미매칭);
+
+  function setCnt(sel, n, alert) {
+    var el = $(sel); if (!el) return;
+    el.textContent = n || '';
+    el.className = 'cnt' + (alert && n ? ' al' : '');
+    el.hidden = !n;
+  }
+  function setBdg(sel, n) { var el = $(sel); if (el) { el.textContent = n; el.hidden = !n; } }
+}
+
+/* ═══════════════════════════════════════════════
+   동작
+   ═══════════════════════════════════════════════ */
+
+var _loadGen = 0;   // 연타 시 낡은 응답이 새 응답을 덮지 않게
+
+function loadAll(quiet) {
+  var g = ++_loadGen;
+  if (!quiet) $('#s-' + S.screen).innerHTML = skeleton(4);
+  return api('bootstrap').then(function (d) {
+    if (g !== _loadGen) return;   // 더 새 요청이 이미 나갔다 — 이 응답은 버린다
+    S.db = d; S.me = d.me;
+    paintChrome();
+    go(S.screen);
+  }).catch(function (e) {
+    if (/로그인/.test(e.message)) return logout();
+    toast(e.message, true);
+  });
+}
+
+function login(id, pw) {
+  return api('login', { id: id, pw: pw }).then(function (d) {
+    S.token = d.token; S.me = d.user;
+    try { localStorage.setItem('lo_token', d.token); } catch (e) {}
+    $('#gate').classList.add('hide');
+    $('#app').style.display = '';
+    return loadAll();
+  });
+}
+
+function logout() {
+  S.token = null; S.me = null; S.db = null;
+  try { localStorage.removeItem('lo_token'); } catch (e) {}
+  $('#app').style.display = 'none';
+  $('#gate').classList.remove('hide');
+}
+
+/* ── 모달 ─────────────────────────────────────── */
+
+function openModal(title, bodyHtml, buttons) {
+  $('#modalTitle').textContent = title;
+  $('#modalBody').innerHTML = bodyHtml;
+  $('#modalFoot').innerHTML = '';
+  (buttons || []).forEach(function (b) {
+    var el = document.createElement('button');
+    el.className = 'btn' + (b.pri ? ' pri' : '');
+    el.textContent = b.label;
+    el.onclick = b.on;
+    $('#modalFoot').appendChild(el);
+  });
+  $('#modal').classList.add('on');
+}
+function closeModal() { $('#modal').classList.remove('on'); }
+
+function contractModal(contractId, roomId) {
+  var c = contractId ? (S.db.계약 || []).filter(function (x) { return x.id === contractId; })[0] : null;
+  c = c || { 호실id: roomId || '', 부가세여부: 'Y' };
+  var roomOpts = (S.db.호실 || []).map(function (r) {
+    var taken = contractOfRoom(r.id);
+    if (taken && taken.id !== c.id) return '';
+    return '<option value="' + esc(r.id) + '"' + (r.id === c.호실id ? ' selected' : '') + '>' +
+      esc(branchName(r.호점id) + ' ' + r.호실명) + '</option>';
+  }).join('');
+
+  var f = function (key, label, type, extra) {
+    var val = c[key] == null ? '' : c[key];
+    // 서버가 ISO 문자열("2026-01-01T00:00:00.000Z")을 주면 date 입력칸은 빈값이 된다 → YYYY-MM-DD로 정리
+    if (type === 'date') val = fmtD(val);
+    return '<label class="fld"><span>' + label + '</span><input type="' + (type || 'text') +
+      '" data-c="' + key + '" value="' + esc(val) + '" ' + (extra || '') + '></label>';
+  };
+
+  openModal(contractId ? '계약 상세' : '계약 등록',
+    '<div class="fgrid">' +
+      '<label class="fld full"><span>호실</span><select data-c="호실id">' + roomOpts + '</select></label>' +
+      f('업체명', '업체명') + f('사업자번호', '사업자번호') +
+      f('계약자명', '계약자명') + f('연락처', '연락처') +
+      f('시작일', '계약 시작일', 'date') + f('종료일', '계약 종료일', 'date') +
+      f('월세', '월세', 'number') + f('간판비', '간판비', 'number') +
+      f('예치금', '예치금', 'number') + f('렌트프리', '렌트프리(개월)', 'number') +
+      '<label class="fld"><span>부가세</span><select data-c="부가세여부">' +
+        '<option value="Y"' + (c.부가세여부 === 'Y' ? ' selected' : '') + '>과세</option>' +
+        '<option value="N"' + (c.부가세여부 !== 'Y' ? ' selected' : '') + '>비과세</option></select></label>' +
+      f('이메일', '이메일') +
+      '<label class="fld full"><span>특약·비고</span><textarea data-c="비고">' + esc(c.비고 || '') + '</textarea></label>' +
+      '<input type="hidden" data-c="계약서파일id" value="' + esc(c.계약서파일id || '') + '">' +
+    '</div>' +
+    /* 계약서 PDF — 올리면 보관되고, 설정이 켜져 있으면 AI가 항목을 채워 준다 */
+    '<div class="card" style="margin-top:16px"><div class="card-h"><b>계약서 파일</b>' +
+      (c.계약서파일id ? '<button class="btn sm" style="margin-left:auto" id="ctOpen">원본 보기</button>' : '') +
+    '</div><div style="padding:14px 16px">' +
+      '<input type="file" id="ctFile" accept="application/pdf,image/*">' +
+      '<div id="ctStat" class="mini" style="margin-top:10px;line-height:1.7">' +
+        (c.계약서파일id ? '<span class="badge b-ok">첨부됨</span> 새 파일을 고르면 교체됩니다.'
+                       : 'PDF를 올리면 보관되고, 자동 인식이 켜져 있으면 아래 항목을 채워 줍니다.') +
+      '</div>' +
+    '</div></div>' +
+    (contractId ? '<p class="mini" style="margin-top:14px">계약 기간을 저장하면 그 기간의 월세 항목이 자동으로 만들어집니다.</p>' : ''),
+    [
+      contractId ? { label: '퇴실 처리', on: function () {
+        if (!confirm('퇴실 처리하면 퇴실관리로 넘어갑니다. 진행할까요?')) return;
+        api('checkoutContract', { 계약id: contractId }).then(function () {
+          closeModal(); toast('퇴실 처리했습니다.'); loadAll(true);
+        }).catch(function (e) { toast(e.message, true); });
+      } } : null,
+      { label: '취소', on: closeModal },
+      { label: '저장', pri: true, on: function () {
+        var obj = { id: contractId || '' };
+        document.querySelectorAll('#modalBody [data-c]').forEach(function (el) {
+          obj[el.dataset.c] = el.value;
+        });
+        api('saveContract', { 계약: obj, 월세생성: true }).then(function () {
+          closeModal(); toast('저장했습니다.'); loadAll(true);
+        }).catch(function (e) { toast(e.message, true); });
+      } }
+    ].filter(Boolean));
+
+  wireContractFile(contractId);
+}
+
+/** 계약서 파일 올리기 · 원본 열기 */
+function wireContractFile(contractId) {
+  var open = $('#ctOpen');
+  if (open) open.addEventListener('click', function () {
+    api('contractFileUrl', { 계약id: contractId })
+      .then(function (d) { window.open(d.url, '_blank'); })
+      .catch(function (e) { toast(e.message, true); });
+  });
+
+  var input = $('#ctFile'), stat = $('#ctStat');
+  if (!input) return;
+
+  input.addEventListener('change', function () {
+    var f = input.files && input.files[0];
+    if (!f) return;
+    if (f.size > 12 * 1024 * 1024) { stat.innerHTML = '<span style="color:var(--err)">파일이 너무 큽니다(12MB 이하).</span>'; return; }
+
+    stat.innerHTML = '<span class="badge b-blue">올리는 중…</span> 파일 크기에 따라 10초쯤 걸릴 수 있어요.';
+    input.disabled = true;
+
+    var reader = new FileReader();
+    reader.onload = function () {
+      var base64 = String(reader.result).split(',')[1];
+      api('uploadContract', { 파일명: f.name, mime: f.type || 'application/pdf', data: base64 })
+        .then(function (d) {
+          var hid = document.querySelector('#modalBody [data-c="계약서파일id"]');
+          if (hid) hid.value = d.파일id;
+
+          if (!d.추출) {
+            stat.innerHTML = '<span class="badge b-ok">첨부됨</span> ' + esc(d.안내 || '');
+            return;
+          }
+          var 채움 = applyExtract(d.추출);
+          stat.innerHTML = '<span class="badge b-ok">첨부됨</span> ' +
+            (채움.length
+              ? '<span class="badge b-blue">' + 채움.length + '개 항목 자동 입력</span><br>' +
+                '<b>' + esc(채움.join(', ')) + '</b> 을(를) 채웠습니다. <u>맞는지 확인하고 저장</u>해 주세요.'
+              : 'AI가 읽을 수 있는 항목이 없었습니다. 직접 입력해 주세요.');
+        })
+        .catch(function (e) {
+          stat.innerHTML = '<span style="color:var(--err)">' + esc(e.message) + '</span>';
+        })
+        .then(function () { input.disabled = false; });
+    };
+    reader.onerror = function () {
+      stat.innerHTML = '<span style="color:var(--err)">파일을 읽지 못했습니다.</span>';
+      input.disabled = false;
+    };
+    reader.readAsDataURL(f);
+  });
+}
+
+/** AI가 뽑은 값을 입력칸에 채운다. 비어 있는 칸만 건드린다. */
+function applyExtract(x) {
+  var 채움 = [];
+  Object.keys(x).forEach(function (k) {
+    if (k.charAt(0) === '_') return;
+    var v = x[k];
+    if (v === '' || v === null || v === undefined) return;
+
+    if (k === '호점명') return;                 // 호실명과 함께 처리한다
+    if (k === '호실명') {
+      // 호실은 조심해서 고른다. "3호실"이 "13호실"에 걸리거나 다른 호점이 잡히면
+      // 계약이 엉뚱한 곳에 등록되므로, 확실할 때만 선택한다.
+      var sel = document.querySelector('#modalBody [data-c="호실id"]');
+      if (!sel || sel.value) return;            // 이미 고른 호실은 건드리지 않는다
+      var norm = function (t) { return String(t || '').replace(/\s/g, ''); };
+      var 후보 = [].filter.call(sel.options, function (o) {
+        if (!o.value) return false;
+        var parts = o.textContent.trim().split(/\s+/);
+        var room = parts[parts.length - 1];               // "3호실"
+        var branch = parts.slice(0, -1).join('');         // "구평본점"
+        if (norm(room) !== norm(v)) return false;         // 호실명은 정확히 일치해야
+        if (x.호점명 && branch && norm(branch).indexOf(norm(x.호점명)) < 0) return false;
+        return true;
+      });
+      if (후보.length === 1) { sel.value = 후보[0].value; 채움.push('호실'); }
+      return;                                   // 후보가 여럿이면 사람이 고르게 둔다
+    }
+    if (k === '특약') {                         // 특약은 비고칸으로
+      var memo = document.querySelector('#modalBody [data-c="비고"]');
+      if (memo && !memo.value.trim()) { memo.value = v; 채움.push('특약'); }
+      return;
+    }
+    var el = document.querySelector('#modalBody [data-c="' + k + '"]');
+    if (!el) return;
+    if (el.tagName === 'SELECT') { el.value = v; 채움.push(k); return; }
+    if (String(el.value).trim() !== '') return; // 이미 쓴 값은 덮어쓰지 않는다
+    el.value = v;
+    채움.push(k);
+  });
+  return 채움;
+}
+
+function settleModal(contractId) {
+  var c = (S.db.계약 || []).filter(function (x) { return x.id === contractId; })[0];
+  if (!c) return;
+  var s = (S.db.퇴실정산 || []).filter(function (x) { return x.계약id === contractId; })[0] || {};
+  var f = function (k, l) {
+    return '<label class="fld"><span>' + l + '</span><input type="number" data-s="' + k + '" value="' +
+      (s[k] || (k === '예치금' ? (c.예치금 || 0) : 0)) + '"></label>';
+  };
+  openModal('계약 종료 정산 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
+    '<div class="fgrid">' + f('예치금', '예치금') + f('미납월세', '미납 월세') +
+    f('훼손차감', '호실 훼손 차감') + f('청소비', '청소비') + f('전기료', '미납 전기료') +
+    f('기타차감', '기타 차감') +
+    '<label class="fld full"><span>기타 내용</span><input type="text" data-s="기타내용" value="' +
+    esc(s.기타내용 || '') + '"></label></div>' +
+    '<div class="kv" style="margin-top:14px;border-top:1px solid var(--border)"><span class="k">반환 금액</span>' +
+    '<span class="v" id="stOut" style="font-size:16px;color:var(--point)">—</span></div>',
+    [{ label: '취소', on: closeModal },
+     { label: '저장', pri: true, on: function () {
+        var o = { id: s.id || '', 계약id: contractId };
+        document.querySelectorAll('#modalBody [data-s]').forEach(function (el) { o[el.dataset.s] = el.value; });
+        api('saveSettlement', { 정산: o }).then(function (d) {
+          closeModal(); toast('정산 저장 · 반환액 ' + won(d.반환액) + '원'); loadAll(true);
+        }).catch(function (e) { toast(e.message, true); });
+     } }]);
+
+  var calc = function () {
+    var out = $('#stOut');
+    if (!out) return;   // 모달이 바뀐 뒤 남은 옛 리스너가 터지지 않게
+    var v = {};
+    document.querySelectorAll('#modalBody [data-s]').forEach(function (el) { v[el.dataset.s] = Number(el.value) || 0; });
+    out.textContent = won((v.예치금 || 0) - (v.미납월세 + v.훼손차감 + v.청소비 + v.전기료 + v.기타차감)) + '원';
+  };
+  $('#modalBody').addEventListener('input', calc);
+  calc();
+}
+
+function orderModal() {
+  var bOpts = branches().map(function (b) {
+    return '<option value="' + esc(b.id) + '">' + esc(b.이름) + '</option>';
+  }).join('');
+  openModal('오더 작성',
+    '<div class="fgrid">' +
+    '<label class="fld"><span>호점</span><select data-o="호점id">' + bOpts + '</select></label>' +
+    '<label class="fld"><span>담당자명</span><input type="text" data-o="담당자명"></label>' +
+    '<label class="fld full"><span>담당자 연락처</span><input type="text" data-o="담당자연락처" placeholder="010-0000-0000"></label>' +
+    '<label class="fld full"><span>오더 내용</span><textarea data-o="내용" placeholder="예) 2층 탕비실 정수기 필터 교체"></textarea></label>' +
+    '</div>',
+    [{ label: '저장만', on: function () { saveOrder(false); } },
+     { label: '저장 후 알림 발송', pri: true, on: function () { saveOrder(true); } }]);
+
+  function saveOrder(send) {
+    var o = {};
+    document.querySelectorAll('#modalBody [data-o]').forEach(function (el) { o[el.dataset.o] = el.value; });
+    if (!o.내용) return toast('오더 내용을 입력해 주세요.', true);
+    api('saveOrder', { 오더: o, 발송: send }).then(function () {
+      closeModal(); toast(send ? '저장하고 알림을 보냈습니다.' : '저장했습니다.'); loadAll(true);
+    }).catch(function (e) { toast(e.message, true); });
+  }
+}
+
+function noticeModal() {
+  var bOpts = '<option value="">전체 호점</option>' + branches().map(function (b) {
+    return '<option value="' + esc(b.id) + '">' + esc(b.이름) + '</option>';
+  }).join('');
+  openModal('공지 작성',
+    '<div class="fgrid">' +
+    '<label class="fld full"><span>대상</span><select data-n="호점id">' + bOpts + '</select></label>' +
+    '<label class="fld full"><span>제목</span><input type="text" data-n="제목"></label>' +
+    '<label class="fld full"><span>내용</span><textarea data-n="내용" style="min-height:120px"></textarea></label>' +
+    '<label class="fld full"><span>게시</span><select data-n="발송여부">' +
+    '<option value="Y">바로 게시</option><option value="N">임시 저장</option></select></label></div>',
+    [{ label: '취소', on: closeModal },
+     { label: '저장', pri: true, on: function () {
+        var n = {};
+        document.querySelectorAll('#modalBody [data-n]').forEach(function (el) { n[el.dataset.n] = el.value; });
+        if (!n.제목) return toast('제목을 입력해 주세요.', true);
+        api('saveNotice', { 공지: n }).then(function () {
+          closeModal(); toast('저장했습니다.'); loadAll(true);
+        }).catch(function (e) { toast(e.message, true); });
+     } }]);
+}
+
+function rentModal(rentId) {
+  var r = (S.db.월세 || []).filter(function (x) { return x.id === rentId; })[0];
+  if (!r) return;
+  var c = (S.db.계약 || []).filter(function (x) { return x.id === r.계약id; })[0] || {};
+  openModal(r.년월 + ' 월세 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
+    '<div class="fgrid">' +
+    '<label class="fld"><span>청구액</span><input type="text" value="' + won(r.청구액) + '" disabled></label>' +
+    '<label class="fld"><span>입금액</span><input type="number" id="rtAmt" value="' + (Number(r.입금액) || 0) + '"></label>' +
+    '<label class="fld"><span>입금일</span><input type="date" id="rtDate" value="' + (fmtD(r.입금일) || fmtD(today)) + '"></label>' +
+    '<label class="fld"><span>비고</span><input type="text" id="rtMemo" value="' + esc(r.비고 || '') + '"></label>' +
+    '</div><p class="mini" style="margin-top:12px">입금액을 청구액과 같게 넣으면 납부완료, 적게 넣으면 부분납부, 0이면 미납이 됩니다.</p>',
+    [{ label: '취소', on: closeModal },
+     { label: '저장', pri: true, on: function () {
+        api('setRent', {
+          id: rentId, 입금액: $('#rtAmt').value, 입금일: $('#rtDate').value, 비고: $('#rtMemo').value
+        }).then(function () {
+          closeModal(); toast('저장했습니다.'); loadAll(true);
+        }).catch(function (e) { toast(e.message, true); });
+     } }]);
+}
+
+/* ── 엑셀 내려받기 ────────────────────────────── */
+
+function downloadCsv(name) {
+  var table = document.querySelector('#s-' + S.screen + ' table');
+  if (!table) return toast('내려받을 표가 없습니다.', true);
+
+  // 제목이 없는 열은 버튼 칸이므로 통째로 뺀다
+  var heads = [].map.call(table.querySelectorAll('thead th'), function (th) {
+    return (th.innerText || '').replace(/\s+/g, ' ').trim();
+  });
+  var keep = heads.map(function (h) { return h !== ''; });
+
+  var 값 = function (td) {
+    var inp = td.querySelector('input, select');
+    if (inp) return inp.value || '';          // 검침값처럼 입력칸에 든 자료는 살린다
+    var c = td.cloneNode(true);
+    [].forEach.call(c.querySelectorAll('button'), function (b) { b.remove(); });
+    return (c.innerText || '').replace(/\s+/g, ' ').trim();
+  };
+
+  var rows = [].map.call(table.querySelectorAll('tr'), function (tr) {
+    var out = [];
+    // 「— 공실 —」처럼 여러 칸을 합친 셀이 있으면 그만큼 빈 칸을 채워 열을 맞춘다
+    [].forEach.call(tr.cells, function (td) {
+      var span = td.colSpan || 1, v = 값(td);
+      for (var k = 0; k < span; k++) out.push(k === 0 ? v : '');
+    });
+    while (out.length < heads.length) out.push('');
+    return out.filter(function (_, i) { return keep[i] !== false; })
+      .map(function (t) { return '"' + String(t).replace(/"/g, '""') + '"'; }).join(',');
+  }).join('\r\n');
+  var blob = new Blob(['﻿' + rows], { type: 'text/csv;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '라지오피스_' + name + '_' + fmtD(today) + '.csv';
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+}
+
+/* ═══════════════════════════════════════════════
+   이벤트 배선
+   ═══════════════════════════════════════════════ */
+
+$('#loginForm').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var btn = $('#lgBtn');
+  btn.disabled = true; btn.textContent = '확인 중…';
+  $('#lgErr').textContent = '';
+  login($('#lgId').value.trim(), $('#lgPw').value)
+    .catch(function (err) { $('#lgErr').textContent = err.message; })
+    .then(function () { btn.disabled = false; btn.textContent = '로그인'; });
+});
+
+$('#nav').addEventListener('click', function (e) {
+  var a = e.target.closest('a[data-s]'); if (a) go(a.dataset.s);
+});
+$('#tabbar').addEventListener('click', function (e) {
+  var a = e.target.closest('a[data-s]'); if (a) go(a.dataset.s);
+});
+$('#moreTab').addEventListener('click', openSide);
+$('#reloadBtn').addEventListener('click', function () {
+  loadAll().then(function () { toast('새로 불러왔습니다.'); });
+});
+$('#logoutBtn').addEventListener('click', function () { if (confirm('로그아웃할까요?')) logout(); });
+
+$('#branchSeg').addEventListener('click', function (e) {
+  var b = e.target.closest('button'); if (!b) return;
+  S.branch = b.dataset.b;
+  document.querySelectorAll('#branchSeg button').forEach(function (x) { x.classList.toggle('on', x === b); });
+  paintChrome();
+  go(S.screen);
+});
+
+/* 화면 안 클릭은 한 곳에서 받는다 */
+$('#content').addEventListener('click', function (e) {
+  var t = e.target;
+  var go_ = t.closest('[data-go]');       if (go_) return go(go_.dataset.go);
+  var ec = t.closest('[data-editc]');     if (ec) return contractModal(ec.dataset.editc);
+  var nc = t.closest('[data-newc]');      if (nc) return contractModal(null, nc.dataset.newc);
+  var rt = t.closest('[data-rent]');      if (rt) return rentModal(rt.dataset.rent);
+  var st = t.closest('[data-settle]');    if (st) return settleModal(st.dataset.settle);
+  var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls);
+
+  var mt = t.closest('[data-match]');
+  if (mt) {
+    // 같은 줄에 있는 선택상자를 DOM으로 찾는다 — id를 선택자에 끼워 넣으면 따옴표에 깨진다
+    var sel = mt.closest('.mt').querySelector('[data-rentsel]');
+    if (!sel || !sel.value) return toast('지정할 호실을 선택해 주세요.', true);
+    return api('matchDeposit', { 입금id: mt.dataset.match, 월세id: sel.value })
+      .then(function () { toast('매칭했습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+  var nr = t.closest('[data-notrent]');
+  if (nr) return api('matchDeposit', { 입금id: nr.dataset.notrent, 월세아님: true })
+    .then(function () { toast('월세 아님으로 처리했습니다.'); loadAll(true); })
+    .catch(function (e2) { toast(e2.message, true); });
+
+  var so = t.closest('[data-sendorder]');
+  if (so) {
+    var o = (S.db.오더 || []).filter(function (x) { return x.id === so.dataset.sendorder; })[0];
+    return api('saveOrder', { 오더: o, 발송: true })
+      .then(function () { toast('알림을 보냈습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+  var doo = t.closest('[data-doneorder]');
+  if (doo) return api('completeOrder', { id: doo.dataset.doneorder })
+    .then(function () { toast('완료 처리했습니다.'); loadAll(true); })
+    .catch(function (e2) { toast(e2.message, true); });
+
+  var iss = t.closest('[data-issue]');
+  if (iss) return api('issueTenantLink', { 계약id: iss.dataset.issue })
+    .then(function () { toast('링크를 발급했습니다.'); loadAll(true); })
+    .catch(function (e2) { toast(e2.message, true); });
+  var rv = t.closest('[data-revoke]');
+  if (rv) {
+    if (!confirm('이 호실의 링크를 차단합니다. 기존 링크로는 더 이상 들어올 수 없습니다.')) return;
+    return api('revokeTenantLink', { 계약id: rv.dataset.revoke })
+      .then(function () { toast('차단했습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+  var cp = t.closest('[data-copylink]');
+  if (cp) {
+    var url = cp.dataset.copylink;
+    (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject())
+      .then(function () { toast('링크를 복사했습니다.'); })
+      .catch(function () { prompt('아래 링크를 복사해 문자로 보내세요', url); });
+    return;
+  }
+
+  var eb = t.closest('[data-editb]');
+  if (eb) return branchModal(eb.dataset.editb || null);
+  var rm = t.closest('[data-rooms]');
+  if (rm) return roomsModal(rm.dataset.rooms);
+
+  if (t.closest('#newOrder')) return orderModal();
+  if (t.closest('#newNotice')) return noticeModal();
+  if (t.closest('#pwChange')) return passwordModal();
+
+  if (t.closest('#saveSet')) {
+    var v = {};
+    document.querySelectorAll('[data-set]').forEach(function (el) { v[el.dataset.set] = el.value; });
+    return api('saveSetting', { 값: v })
+      .then(function () { toast('설정을 저장했습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+
+  if (t.closest('#pwSave')) return savePower();
+  if (t.closest('#pwSend')) return sendPowerSms();
+  if (t.closest('#sendLate')) return sendLateSms();
+});
+
+function savePower() {
+  var 목록 = [].map.call(document.querySelectorAll('#pwBody tr[data-pc]'), function (tr) {
+    return {
+      계약id: tr.dataset.pc,
+      이전KW: tr.querySelector('.pw-prev').value,
+      현재KW: tr.querySelector('.pw-cur').value
+    };
+  }).filter(function (x) { return x.현재KW !== ''; });
+  if (!목록.length) return toast('현재 검침값을 입력해 주세요.', true);
+  api('savePower', { 년월: $('#pwYm').value, 단가: $('#pwRate').value, 목록: 목록 })
+    .then(function (d) { toast(d.건수 + '건 저장 · 합계 ' + won(d.합계) + '원'); loadAll(true); })
+    .catch(function (e) { toast(e.message, true); });
+}
+
+function sendPowerSms() {
+  var ym = $('#pwYm').value;
+  var actIds = {};
+  activeContracts().forEach(function (c) { actIds[c.id] = 1; });
+  // 화면 표와 같은 기준 — 다른 호점·퇴실 계약으로 문자가 새지 않게
+  var 대상 = (S.db.전기 || []).filter(function (x) {
+    return actIds[x.계약id] && x.년월 === ym && !x.문자발송일 && Number(x.청구액) > 0;
+  }).map(function (x) {
+    return { 계약id: x.계약id, 전기id: x.id, 유형: '전기료',
+      값: { 년: ym.slice(0, 4), 월: String(Number(ym.slice(5, 7))),
+            사용량: x.사용량, 단가: won(x.단가), 청구액: won(x.청구액) } };
+  });
+  if (!대상.length) return toast('보낼 대상이 없습니다.', true);
+  if (!confirm(대상.length + '건에 전기료 안내 문자를 보냅니다. 진행할까요?')) return;
+  api('sendManual', { 대상: 대상 })
+    .then(function (d) { toast(d.보냄 + '건 발송했습니다.'); loadAll(true); })
+    .catch(function (e) { toast(e.message, true); });
+}
+
+function sendLateSms() {
+  var s = S.db.설정 || {};
+  var 대상 = activeContracts().map(function (c) {
+    var r = oldestDue(c.id);   // 달이 바뀌어도 밀린 달부터
+    if (!r) return null;
+    var 월 = String(r.년월);
+    return { 계약id: c.id, 유형: r.상태 === '부분' ? '부분납부' : '미납',
+      값: { 년: 월.slice(0, 4), 월: String(Number(월.slice(5, 7))),
+            청구액: won(r.청구액), 입금액: won(r.입금액),
+            부족액: won((Number(r.청구액) || 0) - (Number(r.입금액) || 0)),
+            마감일: 월 + '-' + pad2(Number(s.월세마감일 || 1)) } };
+  }).filter(Boolean);
+  if (!대상.length) return toast('미납 건이 없습니다.', true);
+  if (!confirm(대상.length + '건에 미납 안내 문자를 보냅니다. 진행할까요?')) return;
+  api('sendManual', { 대상: 대상 })
+    .then(function (d) { toast(d.보냄 + '건 발송했습니다.'); loadAll(true); })
+    .catch(function (e) { toast(e.message, true); });
+}
+
+/* ── 호점 · 호실 ─────────────────────────────── */
+
+function branchModal(id) {
+  var b = id ? branches().filter(function (x) { return x.id === id; })[0] : null;
+  b = b || { 사용여부: 'Y', 순서: branches().length + 1 };
+  var f = function (k, label, type) {
+    return '<label class="fld"><span>' + label + '</span><input type="' + (type || 'text') +
+      '" data-b="' + k + '" value="' + esc(b[k] == null ? '' : b[k]) + '"></label>';
+  };
+  var rooms = id ? (S.db.호실 || []).filter(function (r) { return r.호점id === id; }) : [];
+
+  openModal(id ? '호점 수정' : '호점 추가',
+    '<div class="fgrid">' +
+      f('이름', '호점 이름') + f('순서', '표시 순서', 'number') +
+      '<label class="fld full"><span>주소</span><input type="text" data-b="주소" value="' +
+        esc(b.주소 || '') + '"></label>' +
+      f('담당자명', '매장 담당자 (여사님)') + f('담당자연락처', '담당자 연락처') +
+      '<label class="fld"><span>사용 여부</span><select data-b="사용여부">' +
+        '<option value="Y"' + (b.사용여부 !== 'N' ? ' selected' : '') + '>사용중</option>' +
+        '<option value="N"' + (b.사용여부 === 'N' ? ' selected' : '') + '>미사용(숨김)</option>' +
+      '</select></label>' +
+    '</div>' +
+    (id ? '<p class="mini" style="margin-top:14px">호실 ' + rooms.length + '개가 등록돼 있습니다.</p>' : ''),
+    [
+      (id && !rooms.length) ? { label: '호점 삭제', on: function () {
+        if (!confirm('이 호점을 삭제합니다. 진행할까요?')) return;
+        api('deleteBranch', { id: id }).then(function () {
+          closeModal(); toast('삭제했습니다.'); loadAll(true);
+        }).catch(function (e) { toast(e.message, true); });
+      } } : null,
+      { label: '취소', on: closeModal },
+      { label: '저장', pri: true, on: function () {
+        var o = { id: id || '' };
+        document.querySelectorAll('#modalBody [data-b]').forEach(function (el) { o[el.dataset.b] = el.value; });
+        api('saveBranch', { 호점: o }).then(function (d) {
+          closeModal(); toast('저장했습니다.');
+          loadAll(true).then(function () { if (!id) roomsModal(d.id); });
+        }).catch(function (e) { toast(e.message, true); });
+      } }
+    ].filter(Boolean));
+}
+
+function roomsModal(branchId) {
+  var b = branches().filter(function (x) { return x.id === branchId; })[0];
+  if (!b) return;
+  var list = (S.db.호실 || []).filter(function (r) { return r.호점id === branchId; })
+    .sort(function (x, y) { return (x.순서 || 0) - (y.순서 || 0); });
+
+  var rowsHtml = list.map(function (r) {
+    var c = contractOfRoom(r.id);
+    return '<tr><td><b>' + esc(r.호실명) + '</b></td>' +
+      '<td><span class="badge b-gray">' + esc(r.유형 || '상주') + '</span></td>' +
+      '<td class="sub">' + (c ? esc(c.업체명) + ' 입주중' : '공실') + '</td>' +
+      '<td style="text-align:right">' + (c ? '<span class="mini">삭제 불가</span>' :
+        '<button class="btn sm" data-delroom="' + esc(r.id) + '">삭제</button>') + '</td></tr>';
+  }).join('') || '<tr><td colspan="4" class="empty">등록된 호실이 없습니다.</td></tr>';
+
+  openModal(b.이름 + ' — 호실 관리',
+    '<div class="card" style="margin-bottom:16px"><div class="card-h"><b>호실 한 번에 만들기</b></div>' +
+      '<div style="padding:14px 16px">' +
+      '<div class="fgrid">' +
+        '<label class="fld"><span>시작 번호</span><input type="number" id="rmFrom" value="1" min="0"></label>' +
+        '<label class="fld"><span>끝 번호</span><input type="number" id="rmTo" value="13" min="0"></label>' +
+        '<label class="fld"><span>유형</span><select id="rmType">' +
+          '<option>상주</option><option>전용석</option><option>비상주</option></select></label>' +
+        '<label class="fld"><span>이름 형식</span><input type="text" id="rmSuf" value="호실"></label>' +
+      '</div>' +
+      '<p class="mini" id="rmPreview" style="margin:10px 0 12px"></p>' +
+      '<button class="btn pri sm" id="rmMake">만들기</button>' +
+      '</div></div>' +
+    '<div class="card"><div class="card-h"><b>호실 목록</b><span class="sp">' + list.length + '개</span>' +
+      '<button class="btn sm" style="margin-left:auto" id="rmOne">하나만 추가</button></div>' +
+      '<div class="tbl-wrap"><table><thead><tr><th>호실</th><th>유형</th><th>상태</th><th></th></tr></thead>' +
+      '<tbody>' + rowsHtml + '</tbody></table></div></div>',
+    [{ label: '닫기', on: closeModal }]);
+
+  var preview = function () {
+    if (!$('#rmFrom')) return;   // 모달이 바뀐 뒤 남은 옛 리스너 방어
+    var f = Number($('#rmFrom').value) || 0, t = Number($('#rmTo').value) || 0;
+    var suf = $('#rmSuf').value;
+    $('#rmPreview').textContent = t < f ? '끝 번호가 시작보다 작습니다.'
+      : '예) ' + f + suf + ', ' + (f + 1) + suf + ' … ' + t + suf + ' — 모두 ' + (t - f + 1) + '개';
+  };
+  $('#modalBody').addEventListener('input', function (e) {
+    if (e.target.matches('#rmFrom,#rmTo,#rmSuf')) preview();
+  });
+  preview();
+
+  $('#rmMake').addEventListener('click', function () {
+    var btn = this; btn.disabled = true;
+    api('addRooms', { 호점id: branchId, 시작: $('#rmFrom').value, 끝: $('#rmTo').value,
+      유형: $('#rmType').value, 접미: $('#rmSuf').value })
+      .then(function (d) {
+        toast(d.만듦 + '개 생성' + (d.건너뜀 ? ' · 중복 ' + d.건너뜀 + '개 건너뜀' : ''));
+        loadAll(true).then(function () { roomsModal(branchId); });
+      })
+      .catch(function (e) { toast(e.message, true); btn.disabled = false; });
+  });
+
+  $('#rmOne').addEventListener('click', function () {
+    var name = prompt('호실 이름을 입력하세요 (예: 전용석1)');
+    if (!name) return;
+    api('saveRoom', { 호실: { 호점id: branchId, 호실명: name, 유형: '상주' } })
+      .then(function () { toast('추가했습니다.'); loadAll(true).then(function () { roomsModal(branchId); }); })
+      .catch(function (e) { toast(e.message, true); });
+  });
+}
+
+function passwordModal() {
+  openModal('비밀번호 변경',
+    '<div class="fgrid"><label class="fld full"><span>현재 비밀번호</span><input type="password" id="pwOld"></label>' +
+    '<label class="fld full"><span>새 비밀번호 (8자 이상)</span><input type="password" id="pwNew"></label></div>',
+    [{ label: '취소', on: closeModal },
+     { label: '변경', pri: true, on: function () {
+        api('changePassword', { old: $('#pwOld').value, next: $('#pwNew').value })
+          .then(function () { closeModal(); toast('변경했습니다.'); })
+          .catch(function (e) { toast(e.message, true); });
+     } }]);
+}
+
+/* ── 사이드바 · 테마 · 모달 ───────────────────── */
+
+function openSide() { $('#side').classList.add('open'); $('#scrim').classList.add('on'); }
+function closeSide() { $('#side').classList.remove('open'); $('#scrim').classList.remove('on'); }
+$('#burger').addEventListener('click', openSide);
+$('#scrim').addEventListener('click', closeSide);
+/* 모달 안에서 벌어지는 클릭 (모달은 #content 밖이라 따로 받는다) */
+$('#modalBody').addEventListener('click', function (e) {
+  var dr = e.target.closest('[data-delroom]');
+  if (dr) {
+    if (!confirm('이 호실을 삭제할까요?')) return;
+    var branchId = (S.db.호실 || []).filter(function (r) { return r.id === dr.dataset.delroom; })[0];
+    branchId = branchId ? branchId.호점id : null;
+    api('deleteRoom', { id: dr.dataset.delroom })
+      .then(function () {
+        toast('삭제했습니다.');
+        loadAll(true).then(function () { if (branchId) roomsModal(branchId); });
+      })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+});
+
+$('#modalX').addEventListener('click', closeModal);
+$('#modal').addEventListener('click', function (e) { if (e.target === this) closeModal(); });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
+
+function toggleTheme() {
+  var r = document.documentElement;
+  r.dataset.theme = r.dataset.theme === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('lo_theme', r.dataset.theme); } catch (e) {}
+}
+$('#themeBtn').addEventListener('click', toggleTheme);
+$('#themeBtn2').addEventListener('click', toggleTheme);
+
+/* ── 시작 ─────────────────────────────────────── */
+
+(function start() {
+  try {
+    var th = localStorage.getItem('lo_theme');
+    if (th) document.documentElement.dataset.theme = th;
+  } catch (e) {}
+
+  if (location.hash && TITLES[location.hash.slice(1)]) S.screen = location.hash.slice(1);
+
+  if (/여기에_배포주소/.test(CONFIG.API_URL)) {
+    $('#lgErr').textContent = 'config.js의 API_URL을 아직 넣지 않았습니다.';
+    return;
+  }
+  var saved = null;
+  try { saved = localStorage.getItem('lo_token'); } catch (e) {}
+  if (!saved) return;
+  S.token = saved;
+  $('#gate').classList.add('hide');
+  $('#app').style.display = '';
+  loadAll();
+})();
