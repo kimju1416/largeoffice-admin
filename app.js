@@ -825,6 +825,7 @@ function renderSetting() {
     ['전기단가', '전기 단가 (원/KW)'], ['전기독촉간격일', '전기료 재발송 간격 (일)'],
     ['부가세율', '부가세율 (%)'], ['입금계좌', '문자에 넣을 입금계좌'],
     ['문의번호', '문자에 넣을 문의 번호'], ['문자발송사용', '실제 문자 발송 (Y / N)'],
+    ['문자서비스', '문자 서비스 (solapi / aligo)'],
     ['AI자동인식사용', '계약서 AI 자동 인식 (Y / N)']
   ];
   var form = FIELDS.map(function (f) {
@@ -855,7 +856,9 @@ function renderSetting() {
       '<div class="modal-b"><div class="fgrid">' + form + '</div>' +
       '<p class="mini" style="margin-top:14px;line-height:1.8">' +
       '문자발송사용을 <b>N</b>으로 두면 실제 문자는 나가지 않고 기록만 남습니다. ' +
-      '문구와 대상이 맞는지 확인한 뒤 <b>Y</b>로 바꾸세요.</p></div></div>' +
+      '문구와 대상이 맞는지 확인한 뒤 <b>Y</b>로 바꾸세요.<br>' +
+      '문자 서비스는 <b>solapi</b>(솔라피)를 씁니다. 발송이 안 되면 문자 기록의 «결과»에 이유가 남습니다.' +
+      '</p></div></div>' +
     '</div><div class="col">' +
       '<div class="card"><div class="card-h"><b>호점 · 호실</b>' +
       '<button class="btn sm pri" style="margin-left:auto" data-editb=""><svg viewBox="0 0 24 24">' +
