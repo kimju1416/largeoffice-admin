@@ -105,15 +105,21 @@ function roomPrefix(r) {
   return S.branch === 'all' && branches().length > 1 ? branchName(r.호점id) + ' ' : '';
 }
 
-/** 전체 보기일 때는 호점명을 앞에 붙인다 — 호점마다 "1호실"이 있어 구분이 안 되기 때문 */
+/**
+ * 전체 보기일 때는 호점명을 앞에 붙인다 — 호점마다 "1호실"이 있어 구분이 안 되기 때문.
+ * 호점명은 따로 감싸 둔다. 폰의 월별 표에서는 이 접두사가 칸을 다 먹어
+ * "구평본점 1 / 호실"처럼 끊기므로 그때만 감춘다(위에 호점 탭이 있어 맥락은 남는다).
+ */
 function roomLabel(c) {
   var t = ctxOf(c);
-  return S.branch === 'all' && branches().length > 1 ? t.호점 + ' ' + t.호실 : t.호실;
+  return S.branch === 'all' && branches().length > 1
+    ? '<span class="bpre">' + esc(t.호점) + ' </span>' + esc(t.호실)
+    : esc(t.호실);
 }
 
-/** 월세 + 간판비, 과세면 부가세 — 서버 calcCharge_와 같은 규칙 */
+/** 월세 + 관리비 + 간판비, 과세면 부가세 — 서버 calcCharge_와 같은 규칙 */
 function chargeOf(c) {
-  var base = (Number(c.월세) || 0) + (Number(c.간판비) || 0);
+  var base = (Number(c.월세) || 0) + (Number(c.관리비) || 0) + (Number(c.간판비) || 0);
   var rate = Number((S.db.설정 || {}).부가세율 || 10);
   return c.부가세여부 === 'Y' ? Math.round(base * (1 + rate / 100)) : base;
 }
@@ -357,6 +363,7 @@ function renderContract() {
       '<td class="sub">' + esc(c.연락처) + '</td>' +
       '<td class="sub">' + shortD(c.시작일) + ' ~ ' + shortD(c.종료일) + '</td>' +
       '<td class="num">' + won(c.월세) + '</td>' +
+      '<td class="num">' + (Number(c.관리비) ? won(c.관리비) : '<span class="sub">—</span>') + '</td>' +
       '<td class="num">' + (Number(c.간판비) ? won(c.간판비) : '<span class="sub">—</span>') + '</td>' +
       '<td>' + (c.부가세여부 === 'Y' ? '<span class="badge b-blue">과세</span>' : '<span class="badge b-gray">비과세</span>') + '</td>' +
       '<td class="num"><b>' + won(chargeOf(c)) + '</b></td>' +
@@ -374,10 +381,13 @@ function renderContract() {
       '<button class="btn sm" data-xls="contract"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
       '<button class="btn sm pri" data-newc=""><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>계약 등록</button>' +
     '</div><div class="tbl-wrap"><table><thead><tr>' +
-      '<th>호실</th><th>업체명</th><th>계약자</th><th>연락처</th><th>계약기간</th>' +
-      '<th class="num">월세</th><th class="num">간판</th><th>부가세</th><th class="num">청구액</th>' +
+      '<th>호실</th><th>업체명</th><th data-opt>계약자</th><th data-opt>연락처</th>' +
+      '<th data-opt>계약기간</th>' +
+      '<th class="num" data-opt>월세</th><th class="num" data-opt>관리비</th>' +
+      '<th class="num" data-opt>간판</th>' +
+      '<th data-opt>부가세</th><th class="num">청구액</th>' +
       '<th>상태</th><th></th></tr></thead><tbody id="ctBody">' +
-      (body || '<tr><td colspan="11" class="empty">등록된 호실이 없습니다. 설정에서 호점·호실을 먼저 추가해 주세요.</td></tr>') +
+      (body || '<tr><td colspan="12" class="empty">등록된 호실이 없습니다. 설정에서 호점·호실을 먼저 추가해 주세요.</td></tr>') +
       '</tbody></table></div></div>';
 
   var q = $('#ctQ');
@@ -410,6 +420,8 @@ function renderRent() {
     mm++; if (mm > 12) { mm = 1; my++; }
   }
 
+  // 이 표만 «wide» — 세로로 세우면 호실 하나가 15줄이 된다.
+  // 대신 좁은 화면에서 첫 열(호실·업체명)을 붙박이로 두어 옆으로 밀어도 누구 건지 보이게 한다.
   var head = '<th>호실 / 업체명</th><th class="num">청구액</th>' + months.map(function (ym) {
     var 라벨 = ym.slice(0, 4) === String(연) ? Number(ym.slice(5, 7)) + '월'
                                             : ym.slice(2, 4) + '.' + Number(ym.slice(5, 7)) + '월';
@@ -429,7 +441,7 @@ function renderRent() {
       return '<td class="mon"><span class="mk ' + k + (diff ? ' diff' : '') + '" data-rent="' + esc(r.id) + '">' +
         (k === 'o' ? 'O' : k === 'p' ? '△' : 'X') + '</span>' + sub + '</td>';
     }).join('');
-    return '<tr><td><b>' + esc(roomLabel(c)) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
+    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
       '<td class="num">' + won(청구) + '</td>' + cells + '</tr>';
   }).join('');
 
@@ -444,7 +456,7 @@ function renderRent() {
       '<button class="btn sm" data-xls="rent"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
       '<button class="btn sm pri" id="sendLate"' + (미납수 ? '' : ' disabled') + '>' +
       '<svg viewBox="0 0 24 24"><path d="M8 10h8M8 14h5"/><path d="M21 12a9 9 0 1 1-3.2-6.9L21 8"/></svg>미납 문자 발송 (' + 미납수 + ')</button>' +
-    '</div><div class="tbl-wrap"><table class="pay-tbl"><thead><tr>' + head + '</tr></thead>' +
+    '</div><div class="tbl-wrap"><table class="pay-tbl wide"><thead><tr>' + head + '</tr></thead>' +
     '<tbody>' + (body || '<tr><td colspan="' + (months.length + 2) + '" class="empty">입주중인 계약이 없습니다.</td></tr>') + '</tbody></table></div>' +
     '<div class="legend-row">' +
       '<span><i class="mk o" style="width:18px;height:18px;font-size:10px">O</i> 납부완료</span>' +
@@ -559,7 +571,7 @@ function renderPower() {
     var 사용 = cur ? Number(cur.사용량) : '';
     var 금액 = cur ? Number(cur.청구액) : '';
     return '<tr data-pc="' + esc(c.id) + '">' +
-      '<td><b>' + esc(roomLabel(c)) + '</b></td><td>' + esc(c.업체명) + '</td>' +
+      '<td><b>' + roomLabel(c) + '</b></td><td>' + esc(c.업체명) + '</td>' +
       '<td class="num"><input type="number" step="0.1" class="pw-prev" value="' + 이전 + '" style="width:92px;text-align:right"></td>' +
       '<td class="num"><input type="number" step="0.1" class="pw-cur" value="' + 현재 + '" style="width:92px;text-align:right"></td>' +
       '<td class="num pw-use">' + (사용 === '' ? '<span class="sub">—</span>' : 사용.toFixed(1) + ' <span class="mini">KW</span>') + '</td>' +
@@ -589,7 +601,8 @@ function renderPower() {
       '<button class="btn sm" id="pwSave">검침값 저장</button>' +
       '<button class="btn sm pri" id="pwSend"' + (발송대상 ? '' : ' disabled') + '>청구 문자 발송 (' + 발송대상 + ')</button>' +
     '</div><div class="tbl-wrap"><table><thead><tr>' +
-      '<th>호실</th><th>업체명</th><th class="num">이전 검침</th><th class="num">현재 검침</th>' +
+      '<th>호실</th><th>업체명</th><th class="num" data-opt>이전 검침</th>' +
+      '<th class="num" data-opt>현재 검침</th>' +
       '<th class="num">사용량</th><th class="num">청구액</th><th>문자</th><th>납부</th>' +
       '</tr></thead><tbody id="pwBody">' +
       (body || '<tr><td colspan="8" class="empty">입주중인 계약이 없습니다.</td></tr>') +
@@ -651,8 +664,8 @@ function renderExpire() {
     '<p class="lead">만기 ' + d1 + '일 전과 ' + ((S.db.설정 || {}).만기알림2 || 45) +
     '일 전에 임차인 문자가 자동으로 나갑니다. 계약을 연장하면 목록에서 자동으로 빠집니다.</p>' +
     '<div class="card"><div class="card-h"><b>' + d1 + '일 이내 만기</b><span class="sp">' + list.length + '실</span></div>' +
-    '<div class="tbl-wrap"><table><thead><tr><th>남은 기간</th><th>호점</th><th>호실</th><th>업체명</th>' +
-    '<th>계약자</th><th>만기일</th><th class="num">월세</th><th></th></tr></thead><tbody>' +
+    '<div class="tbl-wrap"><table><thead><tr><th>남은 기간</th><th data-opt>호점</th><th>호실</th><th>업체명</th>' +
+    '<th data-opt>계약자</th><th>만기일</th><th class="num">월세</th><th></th></tr></thead><tbody>' +
     (body || '<tr><td colspan="8" class="empty">만기가 임박한 계약이 없습니다.</td></tr>') +
     '</tbody></table></div></div>';
 }
@@ -759,8 +772,8 @@ function renderOut() {
     '<p class="lead">계약현황에서 퇴실 체크를 하면 이곳으로 넘어옵니다. 예치금에서 차감할 항목을 넣으면 반환액이 계산됩니다.</p>' +
     '<div class="card"><div class="card-h"><b>퇴실자 목록</b><span class="sp">' + list.length + '건</span>' +
     '<button class="btn sm" style="margin-left:auto" data-xls="out">엑셀</button></div>' +
-    '<div class="tbl-wrap"><table><thead><tr><th>퇴실일</th><th>호점</th><th>호실</th><th>업체명</th>' +
-    '<th>계약자</th><th>계약기간</th><th class="num">예치금</th><th>정산</th></tr></thead><tbody>' +
+    '<div class="tbl-wrap"><table><thead><tr><th>퇴실일</th><th data-opt>호점</th><th>호실</th><th>업체명</th>' +
+    '<th data-opt>계약자</th><th data-opt>계약기간</th><th class="num">예치금</th><th>정산</th></tr></thead><tbody>' +
     (body || '<tr><td colspan="8" class="empty">퇴실 처리된 계약이 없습니다.</td></tr>') +
     '</tbody></table></div></div>';
 }
@@ -779,7 +792,7 @@ function renderCust() {
 
   var links = activeContracts().map(function (c) {
     var url = c.입주자토큰 ? CONFIG.TENANT_BASE + '?t=' + c.입주자토큰 : '';
-    return '<tr><td><b>' + esc(roomLabel(c)) + '</b></td>' +
+    return '<tr><td><b>' + roomLabel(c) + '</b></td>' +
       '<td>' + esc(c.업체명) + '</td>' +
       '<td>' + (url ? '<span class="badge b-ok">발급됨</span>' : '<span class="badge b-gray">없음</span>') + '</td>' +
       '<td style="text-align:right">' + (url
@@ -904,9 +917,61 @@ function go(s) {
     $('#s-' + s).innerHTML = '<div class="card"><div class="empty">화면을 그리지 못했습니다.<br>' +
       esc(err.message) + '</div></div>';
   }
+  fitTables($('#s-' + s));
   $('#content').scrollTop = 0;
   closeSide();
 }
+
+/**
+ * 폰에서 표를 읽을 수 있게 만든다.
+ *
+ * 계약·월세처럼 열이 많은 표는 375px 화면에서 700px 넘게 잘려 나가, 옆으로 계속
+ * 밀지 않으면 금액도 상태도 안 보인다. 그래서 **화면에 실제로 안 들어가는 표에만**
+ * .stack을 붙여 한 줄을 카드 한 장으로 세운다(스타일은 style.css의 max-width:760px 안).
+ *
+ * 각 칸에는 머리글 이름을 data-l로 달아 둔다. 카드가 되면 그 값이 «열이름  값» 의
+ * 왼쪽 라벨로 나온다. 넓은 화면에서는 아무 일도 일어나지 않는다.
+ */
+var STACK_MAX = 760;      // style.css의 미디어쿼리와 같은 값이어야 한다
+
+function fitTables(root) {
+  var host = root || document;
+  var 좁음 = window.innerWidth <= STACK_MAX;
+  host.querySelectorAll('.tbl-wrap > table').forEach(function (t) {
+    t.classList.remove('stack');           // 폭을 다시 재려면 원래 모습이어야 한다
+
+    var heads = [].map.call(t.querySelectorAll('thead th'), function (th) {
+      return { 이름: th.textContent.trim(), 접기: th.hasAttribute('data-opt') };
+    });
+    if (heads.length) {
+      [].forEach.call(t.querySelectorAll('tbody tr'), function (tr) {
+        if (tr.children.length === 1 && tr.children[0].hasAttribute('colspan')) return;
+        [].forEach.call(tr.children, function (td, i) {
+          var h = heads[i];
+          if (h && h.이름) td.setAttribute('data-l', h.이름); else td.removeAttribute('data-l');
+          if (h && h.접기) td.setAttribute('data-opt', ''); else td.removeAttribute('data-opt');
+        });
+      });
+    }
+
+    // «wide»로 표시한 표(월별 그리드)는 세우면 오히려 못 읽는다 — 가로로 둔다
+    if (!좁음 || t.classList.contains('wide')) return;
+
+    var 여유 = t.parentNode.clientWidth;
+    if (여유 && t.scrollWidth > 여유 + 8) t.classList.add('stack');
+  });
+}
+
+// 가로로 돌리거나 창을 줄이면 다시 판단한다.
+// 폭이 실제로 달라졌을 때만 — 안 그러면 카드로 세운 탓에 세로가 길어져 스크롤바가
+// 생기고, 그 때문에 또 resize가 나면서 표가 계속 뒤집히는 진동에 빠진다.
+var _fitTimer, _fitW = window.innerWidth;
+window.addEventListener('resize', function () {
+  if (window.innerWidth === _fitW) return;
+  _fitW = window.innerWidth;
+  clearTimeout(_fitTimer);
+  _fitTimer = setTimeout(function () { fitTables($('#s-' + S.screen)); }, 150);
+});
 
 function paintChrome() {
   $('#meName').textContent = S.me.이름;
@@ -1035,7 +1100,8 @@ function contractModal(contractId, roomId) {
       f('업체명', '업체명') + f('사업자번호', '사업자번호') +
       f('계약자명', '계약자명') + f('연락처', '연락처') +
       f('시작일', '계약 시작일', 'date') + f('종료일', '계약 종료일', 'date') +
-      f('월세', '월세', 'number') + f('간판비', '간판비', 'number') +
+      f('월세', '월세', 'number') + f('관리비', '관리비', 'number') +
+      f('간판비', '간판비', 'number') +
       f('예치금', '예치금', 'number') + f('렌트프리', '렌트프리(개월)', 'number') +
       '<label class="fld"><span>부가세</span><select data-c="부가세여부">' +
         '<option value="Y"' + (c.부가세여부 === 'Y' ? ' selected' : '') + '>과세</option>' +
