@@ -119,15 +119,19 @@ function roomLabel(c) {
 
 /**
  * 청구액 = 이용료 + 부가세 + 관리비 — 서버 calcCharge_와 같은 규칙.
- * 부가세는 이용료에만 붙고, 금액은 적어 넣은 값을 그대로 쓴다.
+ * 부가세 칸이 비어 있으면 이용료의 10%로 본다(이용료를 바꾸면 같이 따라간다).
  */
 function chargeOf(c) {
-  return (Number(c.월세) || 0) + (Number(c.부가세) || 0) + (Number(c.관리비) || 0);
+  return (Number(c.월세) || 0) + vatOf(c) + (Number(c.관리비) || 0);
 }
 
-function vatOf(c) { return Number(c.부가세) || 0; }
+function vatOf(c) {
+  return isBlank(c.부가세) ? autoVat(c.월세) : (Number(c.부가세) || 0);
+}
 
-/** 이용료의 10% — 입력 화면에서 부가세 칸을 미리 채워 줄 때 쓴다 */
+function isBlank(v) { return v === '' || v === null || v === undefined; }
+
+/** 이용료의 10% */
 function autoVat(이용료) {
   return Math.round((Number(이용료) || 0) * (Number((S.db.설정 || {}).부가세율 || 10)) / 100);
 }
@@ -373,7 +377,8 @@ function renderContract() {
       '<td class="num">' + (Number(c.예치금) ? won(c.예치금) : '<span class="sub">—</span>') + '</td>' +
       '<td class="num">' + (Number(c.기타예치금) ? won(c.기타예치금) : '<span class="sub">—</span>') + '</td>' +
       '<td class="num">' + won(c.월세) + '</td>' +
-      '<td class="num">' + (vatOf(c) ? won(vatOf(c)) : '<span class="sub">—</span>') + '</td>' +
+      '<td class="num' + (isBlank(c.부가세) ? ' sub' : '') + '">' +
+        (vatOf(c) ? won(vatOf(c)) : '<span class="sub">—</span>') + '</td>' +
       '<td class="num">' + (Number(c.관리비) ? won(c.관리비) : '<span class="sub">—</span>') + '</td>' +
       '<td class="num"><b>' + won(chargeOf(c)) + '</b></td>' +
       '<td><button class="btn sm" data-editc="' + esc(c.id) + '">상세</button></td></tr>';
@@ -1150,25 +1155,31 @@ function contractModal(contractId, roomId) {
     ].filter(Boolean));
 
   wireContractFile(contractId);
-  wireVatHelper();
+  wireVatHint();
 }
 
 /**
- * 이용료를 넣으면 부가세 칸을 10%로 미리 채워 준다.
- * 부가세 금액은 손으로 적는 것이 원칙이지만(계약마다 다르다) 매번 계산기를 두드릴 일은 아니다.
- * 사용자가 한 번이라도 부가세 칸을 건드렸으면 다시는 덮어쓰지 않는다.
+ * 부가세 칸을 비워 두면 이용료의 10%가 붙는다는 걸 눈으로 알려 준다.
+ * 값을 채워 넣지는 않는다 — 비워 두어야 이용료를 바꿀 때 부가세가 따라간다.
  */
-function wireVatHelper() {
+function wireVatHint() {
   var 이용료 = document.querySelector('#modalBody [data-c="월세"]');
   var 부가세 = document.querySelector('#modalBody [data-c="부가세"]');
   if (!이용료 || !부가세) return;
 
-  var 손댐 = String(부가세.value || '') !== '';
-  부가세.addEventListener('input', function () { 손댐 = true; });
-  이용료.addEventListener('input', function () {
-    if (손댐) return;
-    부가세.value = autoVat(이용료.value) || '';
-  });
+  var 안내 = document.createElement('span');
+  안내.className = 'mini';
+  안내.style.cssText = 'display:block;margin-top:4px';
+  부가세.parentNode.appendChild(안내);
+
+  var 그리기 = function () {
+    안내.textContent = String(부가세.value || '') === ''
+      ? '비워 두면 ' + won(autoVat(이용료.value)) + '원 (이용료의 10%)'
+      : '적어 넣은 금액을 씁니다';
+  };
+  이용료.addEventListener('input', 그리기);
+  부가세.addEventListener('input', 그리기);
+  그리기();
 }
 
 /** 계약서 파일 올리기 · 원본 열기 */
