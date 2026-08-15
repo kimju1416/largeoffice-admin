@@ -117,11 +117,19 @@ function roomLabel(c) {
     : esc(t.호실);
 }
 
-/** 월세 + 관리비 + 간판비, 과세면 부가세 — 서버 calcCharge_와 같은 규칙 */
+/**
+ * 청구액 = 이용료 + 부가세 + 관리비 — 서버 calcCharge_와 같은 규칙.
+ * 부가세는 이용료에만 붙고, 금액은 적어 넣은 값을 그대로 쓴다.
+ */
 function chargeOf(c) {
-  var base = (Number(c.월세) || 0) + (Number(c.관리비) || 0) + (Number(c.간판비) || 0);
-  var rate = Number((S.db.설정 || {}).부가세율 || 10);
-  return c.부가세여부 === 'Y' ? Math.round(base * (1 + rate / 100)) : base;
+  return (Number(c.월세) || 0) + (Number(c.부가세) || 0) + (Number(c.관리비) || 0);
+}
+
+function vatOf(c) { return Number(c.부가세) || 0; }
+
+/** 이용료의 10% — 입력 화면에서 부가세 칸을 미리 채워 줄 때 쓴다 */
+function autoVat(이용료) {
+  return Math.round((Number(이용료) || 0) * (Number((S.db.설정 || {}).부가세율 || 10)) / 100);
 }
 /** 로드된 범위 안에서 이 계약의 가장 오래된 미납(청구>0·미완료·당월 이하) 행 */
 function oldestDue(contractId) {
@@ -362,12 +370,12 @@ function renderContract() {
       '<td>' + esc(c.계약자명) + '</td>' +
       '<td class="sub">' + esc(c.연락처) + '</td>' +
       '<td class="sub">' + shortD(c.시작일) + ' ~ ' + shortD(c.종료일) + '</td>' +
+      '<td class="num">' + (Number(c.예치금) ? won(c.예치금) : '<span class="sub">—</span>') + '</td>' +
+      '<td class="num">' + (Number(c.기타예치금) ? won(c.기타예치금) : '<span class="sub">—</span>') + '</td>' +
       '<td class="num">' + won(c.월세) + '</td>' +
+      '<td class="num">' + (vatOf(c) ? won(vatOf(c)) : '<span class="sub">—</span>') + '</td>' +
       '<td class="num">' + (Number(c.관리비) ? won(c.관리비) : '<span class="sub">—</span>') + '</td>' +
-      '<td class="num">' + (Number(c.간판비) ? won(c.간판비) : '<span class="sub">—</span>') + '</td>' +
-      '<td>' + (c.부가세여부 === 'Y' ? '<span class="badge b-blue">과세</span>' : '<span class="badge b-gray">비과세</span>') + '</td>' +
       '<td class="num"><b>' + won(chargeOf(c)) + '</b></td>' +
-      '<td><span class="badge ' + st[0] + '">' + st[1] + '</span></td>' +
       '<td><button class="btn sm" data-editc="' + esc(c.id) + '">상세</button></td></tr>';
   }).join('');
 
@@ -383,10 +391,10 @@ function renderContract() {
     '</div><div class="tbl-wrap"><table><thead><tr>' +
       '<th>호실</th><th>업체명</th><th data-opt>계약자</th><th data-opt>연락처</th>' +
       '<th data-opt>계약기간</th>' +
-      '<th class="num" data-opt>월세</th><th class="num" data-opt>관리비</th>' +
-      '<th class="num" data-opt>간판</th>' +
-      '<th data-opt>부가세</th><th class="num">청구액</th>' +
-      '<th>상태</th><th></th></tr></thead><tbody id="ctBody">' +
+      '<th class="num" data-opt>예치금</th><th class="num" data-opt>기타예치금</th>' +
+      '<th class="num" data-opt>이용료</th><th class="num" data-opt>부가세</th>' +
+      '<th class="num" data-opt>관리비</th><th class="num">청구액</th>' +
+      '<th></th></tr></thead><tbody id="ctBody">' +
       (body || '<tr><td colspan="12" class="empty">등록된 호실이 없습니다. 설정에서 호점·호실을 먼저 추가해 주세요.</td></tr>') +
       '</tbody></table></div></div>';
 
@@ -680,10 +688,12 @@ function renderVat() {
     if (!room || !inBranch(room.호점id)) return;
     var m = byMonth[r.년월] || (byMonth[r.년월] = { 과세: 0, 공급: 0, 부가: 0, 비과세: 0 });
     var 청구 = Number(r.청구액) || 0;
-    if (c.부가세여부 === 'Y') {
-      var 공급 = Math.round(청구 / (1 + rate / 100));
-      m.과세++; m.공급 += 공급; m.부가 += 청구 - 공급;
-    } else m.비과세 += 청구;
+    if (!청구) return;                       // 렌트프리로 0원인 달
+    // 부가세는 이용료에만 붙는다 — 관리비는 과세 매출에서 뺀다
+    var 이용료 = Number(c.월세) || 0, 관리비 = Number(c.관리비) || 0, 부가 = vatOf(c);
+    if (부가 > 0) { m.과세++; m.공급 += 이용료; m.부가 += 부가; }
+    else m.비과세 += 이용료;
+    m.비과세 += 관리비;
   });
 
   var keys = Object.keys(byMonth).sort();
@@ -1100,12 +1110,11 @@ function contractModal(contractId, roomId) {
       f('업체명', '업체명') + f('사업자번호', '사업자번호') +
       f('계약자명', '계약자명') + f('연락처', '연락처') +
       f('시작일', '계약 시작일', 'date') + f('종료일', '계약 종료일', 'date') +
-      f('월세', '월세', 'number') + f('관리비', '관리비', 'number') +
-      f('간판비', '간판비', 'number') +
-      f('예치금', '예치금', 'number') + f('렌트프리', '렌트프리(개월)', 'number') +
-      '<label class="fld"><span>부가세</span><select data-c="부가세여부">' +
-        '<option value="Y"' + (c.부가세여부 === 'Y' ? ' selected' : '') + '>과세</option>' +
-        '<option value="N"' + (c.부가세여부 !== 'Y' ? ' selected' : '') + '>비과세</option></select></label>' +
+      f('월세', '이용료', 'number') + f('부가세', '부가세', 'number') +
+      f('관리비', '관리비 (부가세 없음)', 'number') +
+      f('예치금', '예치금', 'number') + f('기타예치금', '기타 예치금', 'number') +
+      f('퇴거청소비', '퇴거 청소비', 'number') +
+      f('렌트프리', '렌트프리(개월)', 'number') +
       f('이메일', '이메일') +
       '<label class="fld full"><span>특약·비고</span><textarea data-c="비고">' + esc(c.비고 || '') + '</textarea></label>' +
       '<input type="hidden" data-c="계약서파일id" value="' + esc(c.계약서파일id || '') + '">' +
@@ -1141,6 +1150,25 @@ function contractModal(contractId, roomId) {
     ].filter(Boolean));
 
   wireContractFile(contractId);
+  wireVatHelper();
+}
+
+/**
+ * 이용료를 넣으면 부가세 칸을 10%로 미리 채워 준다.
+ * 부가세 금액은 손으로 적는 것이 원칙이지만(계약마다 다르다) 매번 계산기를 두드릴 일은 아니다.
+ * 사용자가 한 번이라도 부가세 칸을 건드렸으면 다시는 덮어쓰지 않는다.
+ */
+function wireVatHelper() {
+  var 이용료 = document.querySelector('#modalBody [data-c="월세"]');
+  var 부가세 = document.querySelector('#modalBody [data-c="부가세"]');
+  if (!이용료 || !부가세) return;
+
+  var 손댐 = String(부가세.value || '') !== '';
+  부가세.addEventListener('input', function () { 손댐 = true; });
+  이용료.addEventListener('input', function () {
+    if (손댐) return;
+    부가세.value = autoVat(이용료.value) || '';
+  });
 }
 
 /** 계약서 파일 올리기 · 원본 열기 */
