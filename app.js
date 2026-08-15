@@ -3,7 +3,7 @@
    화면은 이 페이지에서 그리고, 데이터만 GAS에 요청한다.
    ═══════════════════════════════════════════════ */
 
-var S = { token: null, me: null, db: null, branch: 'all', screen: 'home' };
+var S = { token: null, me: null, db: null, branch: 'all', screen: 'home', rentYear: null };
 
 /* ── API ─────────────────────────────────────── */
 
@@ -420,26 +420,45 @@ function renderContract() {
    화면: 월세 체크
    ═══════════════════════════════════════════════ */
 
+function rentYearOptions() {
+  // 계약이 걸쳐 있는 모든 연도를 고를 수 있게 한다(최소 올해 앞뒤 1년은 보장)
+  var 연들 = {};
+  연들[today.getFullYear() - 1] = 1; 연들[today.getFullYear()] = 1; 연들[today.getFullYear() + 1] = 1;
+  (S.db.계약 || []).forEach(function (c) {
+    [c.시작일, c.종료일].forEach(function (d) {
+      var y = Number(String(d || '').slice(0, 4));
+      if (y) 연들[y] = 1;
+    });
+  });
+  return Object.keys(연들).map(Number).sort(function (a, b) { return a - b; });
+}
+
 function renderRent() {
-  var 연 = today.getFullYear();
+  if (!S.rentYear) S.rentYear = today.getFullYear();
+  var 연 = S.rentYear;
   var act = activeContracts();
 
-  // 기본은 올해 1월부터지만, 지난해 미납이 남아 있으면 그 달부터 보여준다
-  var 시작YM = 연 + '-01';
-  act.forEach(function (c) {
-    var d = oldestDue(c.id);
-    if (d && String(d.년월) < 시작YM) 시작YM = String(d.년월);
-  });
+  // 올해를 보는 중이면, 지난해 미납이 남아 있는 계약은 그 달부터 앞에 붙여 보여준다.
+  // 그 뒤로는 요청대로 1~12월을 전부 보여준다(예전엔 이번 달까지만 잘랐다).
   var months = [];
-  var my = Number(시작YM.slice(0, 4)), mm = Number(시작YM.slice(5, 7));
-  while (my < today.getFullYear() || (my === today.getFullYear() && mm <= today.getMonth() + 1)) {
-    months.push(my + '-' + pad2(mm));
-    mm++; if (mm > 12) { mm = 1; my++; }
+  if (연 === today.getFullYear()) {
+    var 시작YM = 연 + '-01';
+    act.forEach(function (c) {
+      var d = oldestDue(c.id);
+      if (d && String(d.년월) < 시작YM) 시작YM = String(d.년월);
+    });
+    var my = Number(시작YM.slice(0, 4)), mm = Number(시작YM.slice(5, 7));
+    while (my < 연) {
+      months.push(my + '-' + pad2(mm));
+      mm++; if (mm > 12) { mm = 1; my++; }
+    }
   }
+  for (var m = 1; m <= 12; m++) months.push(연 + '-' + pad2(m));
 
   // 이 표만 «wide» — 세로로 세우면 호실 하나가 15줄이 된다.
   // 대신 좁은 화면에서 첫 열(호실·업체명)을 붙박이로 두어 옆으로 밀어도 누구 건지 보이게 한다.
-  var head = '<th>호실 / 업체명</th><th class="num">청구액</th>' + months.map(function (ym) {
+  var head = '<th>호실 / 업체명</th><th data-opt>계약자</th><th data-opt>연락처</th>' +
+    '<th class="num">청구액</th>' + months.map(function (ym) {
     var 라벨 = ym.slice(0, 4) === String(연) ? Number(ym.slice(5, 7)) + '월'
                                             : ym.slice(2, 4) + '.' + Number(ym.slice(5, 7)) + '월';
     return '<th class="mon' + (ym === YM ? ' cur' : '') + '">' + 라벨 + '</th>';
@@ -459,22 +478,27 @@ function renderRent() {
         (k === 'o' ? 'O' : k === 'p' ? '△' : 'X') + '</span>' + sub + '</td>';
     }).join('');
     return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
+      '<td class="sub">' + esc(c.계약자명 || '') + '</td>' +
+      '<td class="sub">' + esc(c.연락처 || '') + '</td>' +
       '<td class="num">' + won(청구) + '</td>' + cells + '</tr>';
   }).join('');
 
   var 미납수 = act.filter(function (c) { return !!oldestDue(c.id); }).length;
+  var 연옵션 = rentYearOptions().map(function (y) {
+    return '<option value="' + y + '"' + (y === 연 ? ' selected' : '') + '>' + y + '년</option>';
+  }).join('');
 
   $('#s-rent').innerHTML =
     '<h1>월세 체크</h1>' +
     '<p class="lead">입금 문자가 들어오면 해당 칸이 자동으로 채워집니다. 청구액과 입금액이 다르면 빨간 테두리로 표시됩니다. 칸을 누르면 직접 고칠 수 있습니다.</p>' +
     '<div class="card"><div class="filters">' +
-      '<span class="sub" style="font-size:12.5px">' + 연 + '년</span>' +
+      '<select id="rentYearSel" class="mini-sel" style="width:88px">' + 연옵션 + '</select>' +
       '<div class="spacer"></div>' +
       '<button class="btn sm" data-xls="rent"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
       '<button class="btn sm pri" id="sendLate"' + (미납수 ? '' : ' disabled') + '>' +
       '<svg viewBox="0 0 24 24"><path d="M8 10h8M8 14h5"/><path d="M21 12a9 9 0 1 1-3.2-6.9L21 8"/></svg>미납 문자 발송 (' + 미납수 + ')</button>' +
     '</div><div class="tbl-wrap"><table class="pay-tbl wide"><thead><tr>' + head + '</tr></thead>' +
-    '<tbody>' + (body || '<tr><td colspan="' + (months.length + 2) + '" class="empty">입주중인 계약이 없습니다.</td></tr>') + '</tbody></table></div>' +
+    '<tbody>' + (body || '<tr><td colspan="' + (months.length + 4) + '" class="empty">입주중인 계약이 없습니다.</td></tr>') + '</tbody></table></div>' +
     '<div class="legend-row">' +
       '<span><i class="mk o" style="width:18px;height:18px;font-size:10px">O</i> 납부완료</span>' +
       '<span><i class="mk p" style="width:18px;height:18px;font-size:10px">△</i> 부분납부</span>' +
@@ -483,6 +507,12 @@ function renderRent() {
       '<span style="margin-left:auto">마감일 매월 ' + ((S.db.설정 || {}).월세마감일 || 1) + '일 · 마감+' +
       ((S.db.설정 || {}).독촉시작일 || 3) + '일부터 ' + ((S.db.설정 || {}).독촉간격일 || 2) + '일 간격 자동 발송</span>' +
     '</div></div>';
+
+  $('#rentYearSel').addEventListener('change', function () {
+    S.rentYear = Number(this.value);
+    renderRent();
+    fitTables($('#s-rent'));
+  });
 }
 
 /* ═══════════════════════════════════════════════
@@ -1496,17 +1526,28 @@ function rentModal(rentId) {
   var r = (S.db.월세 || []).filter(function (x) { return x.id === rentId; })[0];
   if (!r) return;
   var c = (S.db.계약 || []).filter(function (x) { return x.id === r.계약id; })[0] || {};
+  var 자동상태 = r.상태 === '완료' && Number(r.입금액) !== Number(r.청구액) ? '불일치' : r.상태;
+  var 상태라벨 = { 완료: '납부완료', 부분: '부분납부', 미납: '미납', 불일치: '청구액과불일치' };
+  var 상태옵션 = ['', '완료', '부분', '미납', '불일치'].map(function (v) {
+    return '<option value="' + v + '"' + (v === '' ? ' selected' : '') + '>' +
+      (v === '' ? '자동 (입금액 기준)' : 상태라벨[v]) + '</option>';
+  }).join('');
+
   openModal(r.년월 + ' 월세 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
     '<div class="fgrid">' +
     '<label class="fld"><span>청구액</span><input type="text" value="' + won(r.청구액) + '" disabled></label>' +
     '<label class="fld"><span>입금액</span><input type="number" id="rtAmt" value="' + (Number(r.입금액) || 0) + '"></label>' +
     '<label class="fld"><span>입금일</span><input type="date" id="rtDate" value="' + (fmtD(r.입금일) || fmtD(today)) + '"></label>' +
-    '<label class="fld"><span>비고</span><input type="text" id="rtMemo" value="' + esc(r.비고 || '') + '"></label>' +
-    '</div><p class="mini" style="margin-top:12px">입금액을 청구액과 같게 넣으면 납부완료, 적게 넣으면 부분납부, 0이면 미납이 됩니다.</p>',
+    '<label class="fld"><span>상태</span><select id="rtStatus">' + 상태옵션 + '</select></label>' +
+    '<label class="fld full"><span>비고</span><input type="text" id="rtMemo" value="' + esc(r.비고 || '') + '"></label>' +
+    '</div><p class="mini" style="margin-top:12px">보통은 입금액만 넣으면 됩니다 — 같으면 납부완료, 적으면 부분납부, 0이면 미납으로 자동 계산됩니다. ' +
+    '상태를 직접 고르면 그 값을 그대로 씁니다.</p>',
     [{ label: '취소', on: closeModal },
      { label: '저장', pri: true, on: function () {
+        var 선택 = $('#rtStatus').value;
         api('setRent', {
-          id: rentId, 입금액: $('#rtAmt').value, 입금일: $('#rtDate').value, 비고: $('#rtMemo').value
+          id: rentId, 입금액: $('#rtAmt').value, 입금일: $('#rtDate').value, 비고: $('#rtMemo').value,
+          상태: 선택 === '불일치' ? '완료' : 선택
         }).then(function () {
           closeModal(); toast('저장했습니다.'); loadAll(true);
         }).catch(function (e) { toast(e.message, true); });
