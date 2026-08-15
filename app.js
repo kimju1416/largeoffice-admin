@@ -710,26 +710,63 @@ function renderExpire() {
     .filter(function (x) { return x.d !== null && x.d >= 0 && x.d <= d1; })
     .sort(function (a, b) { return a.d - b.d; });
 
+  var PROG = { 문의중: 'b-blue', '재계약 진행중': 'b-warn', 퇴거예정: 'b-err' };
+  var progOpts = function (cur) {
+    return ['', '문의중', '재계약 진행중', '퇴거예정'].map(function (v) {
+      return '<option value="' + esc(v) + '"' + (v === (cur || '') ? ' selected' : '') + '>' +
+        (v || '—') + '</option>';
+    }).join('');
+  };
+
   var body = list.map(function (x) {
     var t = ctxOf(x.c);
     var cls = x.d <= 14 ? 'b-err' : x.d <= 30 ? 'b-warn' : 'b-blue';
     return '<tr><td><span class="badge ' + cls + '">D-' + x.d + '</span></td>' +
       '<td>' + esc(t.호점) + '</td><td><b>' + esc(t.호실) + '</b></td>' +
       '<td>' + esc(x.c.업체명) + '</td><td>' + esc(x.c.계약자명) + '</td>' +
+      '<td class="sub">' + esc(x.c.연락처 || '') + '</td>' +
       '<td class="sub">' + fmtD(x.c.종료일) + '</td>' +
       '<td class="num">' + won(x.c.월세) + '</td>' +
+      '<td><select class="mini-sel" data-exp="' + esc(x.c.id) + '">' + progOpts(x.c.진행현황) + '</select></td>' +
+      '<td><input type="text" class="mini-inp" data-expn="' + esc(x.c.id) +
+        '" value="' + esc(x.c.만기비고 || '') + '" placeholder="메모"></td>' +
       '<td><button class="btn sm pri" data-editc="' + esc(x.c.id) + '">연장 등록</button></td></tr>';
   }).join('');
 
   $('#s-expire').innerHTML =
     '<h1>만기도래 현황판</h1>' +
     '<p class="lead">만기 ' + d1 + '일 전과 ' + ((S.db.설정 || {}).만기알림2 || 45) +
-    '일 전에 임차인 문자가 자동으로 나갑니다. 계약을 연장하면 목록에서 자동으로 빠집니다.</p>' +
+    '일 전에 임차인 문자가 자동으로 나갑니다. 계약을 연장하면 목록에서 자동으로 빠집니다. ' +
+    '만기일이 가까운 순서로 나열됩니다.</p>' +
     '<div class="card"><div class="card-h"><b>' + d1 + '일 이내 만기</b><span class="sp">' + list.length + '실</span></div>' +
     '<div class="tbl-wrap"><table><thead><tr><th>남은 기간</th><th data-opt>호점</th><th>호실</th><th>업체명</th>' +
-    '<th data-opt>계약자</th><th>만기일</th><th class="num">월세</th><th></th></tr></thead><tbody>' +
-    (body || '<tr><td colspan="8" class="empty">만기가 임박한 계약이 없습니다.</td></tr>') +
+    '<th data-opt>계약자</th><th data-opt>연락처</th><th>만기일</th><th class="num">월세</th>' +
+    '<th>진행현황</th><th>비고</th><th></th></tr></thead><tbody>' +
+    (body || '<tr><td colspan="10" class="empty">만기가 임박한 계약이 없습니다.</td></tr>') +
     '</tbody></table></div></div>';
+
+  wireExpireEdits();
+}
+
+/** 진행현황·비고 칸은 눌러서 바로 고치고, 손을 떼면 저장한다 */
+function wireExpireEdits() {
+  document.querySelectorAll('#s-expire [data-exp]').forEach(function (sel) {
+    sel.addEventListener('change', function () {
+      api('updateExpireInfo', { 계약id: sel.dataset.exp, 진행현황: sel.value })
+        .then(function () { toast('저장했습니다.'); })
+        .catch(function (e) { toast(e.message, true); });
+    });
+  });
+  document.querySelectorAll('#s-expire [data-expn]').forEach(function (inp) {
+    var 원값 = inp.value;
+    inp.addEventListener('blur', function () {
+      if (inp.value === 원값) return;
+      원값 = inp.value;
+      api('updateExpireInfo', { 계약id: inp.dataset.expn, 만기비고: inp.value })
+        .then(function () { toast('저장했습니다.'); })
+        .catch(function (e) { toast(e.message, true); });
+    });
+  });
 }
 
 function renderVat() {

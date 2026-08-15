@@ -153,6 +153,8 @@ input:focus,select:focus{border-color:var(--point);box-shadow:0 0 0 3px color-mi
 .bar i{display:block;height:100%}
 .rowlink{cursor:pointer}
 .rowlink:hover td{background:var(--bg)}
+.mini-sel,.mini-inp{width:112px;height:32px;font-size:12.5px}
+.mini-inp{width:130px}
 
 .todo{padding:6px 0}
 .tr{display:flex;align-items:center;gap:11px;padding:11px 18px;cursor:pointer;border-left:3px solid transparent}
