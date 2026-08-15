@@ -354,6 +354,10 @@ function shortTime(v) {
    ═══════════════════════════════════════════════ */
 
 function renderContract() {
+  // 호점이 여럿이고 "전체"를 보는 중이면, 표를 바로 던지지 않고
+  // 호점별 요약 카드를 먼저 보여준다. 호점 하나를 고르면 그 호점의 표로 넘어간다.
+  if (S.branch === 'all' && branches().length > 1) return renderContractOverview();
+
   var rs = rooms();
   var body = rs.map(function (r) {
     var c = contractOfRoom(r.id);
@@ -654,6 +658,51 @@ function prevYm() {
 /* ═══════════════════════════════════════════════
    화면: 만기도래 / 부가세 / 매장 / 퇴실 / 고객 / 설정
    ═══════════════════════════════════════════════ */
+
+
+/** "전체" 상태에서 계약현황을 열면 나오는 호점별 요약 화면 */
+function renderContractOverview() {
+  var cards = branches().map(function (b) {
+    var rs = (S.db.호실 || []).filter(function (r) { return r.호점id === b.id; })
+      .sort(function (x, y) { return (x.순서 || 0) - (y.순서 || 0); });
+    var 입주 = 0;
+    var rows = rs.map(function (r) {
+      var c = contractOfRoom(r.id);
+      if (!c) {
+        return '<tr><td>' + esc(r.호실명) + '</td>' +
+          '<td colspan="3" class="sub" style="text-align:center">— 공실 —</td></tr>';
+      }
+      입주++;
+      var d = daysLeft(c.종료일);
+      return '<tr class="rowlink" data-editc="' + esc(c.id) + '">' +
+        '<td>' + esc(r.호실명) + '</td>' +
+        '<td>' + esc(c.업체명) + ' <span class="sub">' + esc(c.계약자명 || '') + '</span></td>' +
+        '<td class="num">' + won(chargeOf(c)) + '</td>' +
+        '<td class="sub">' + (d === null ? '—' : shortD(c.종료일) +
+          (d < 0 ? ' · 지남' : d <= 60 ? ' · ' + d + '일' : '')) + '</td>' +
+        '</tr>';
+    }).join('') || '<tr><td colspan="4" class="empty">등록된 호실이 없습니다.</td></tr>';
+
+    return '<div class="card" style="margin-bottom:16px">' +
+      '<div class="card-h" data-gob="' + esc(b.id) + '" style="cursor:pointer">' +
+        '<b>' + esc(b.이름) + '</b>' +
+        '<span class="sp">입주 ' + 입주 + ' / 전체 ' + rs.length + '실</span>' +
+      '</div>' +
+      '<div style="padding:0 16px 4px"><div class="bar"><i style="width:' +
+        (rs.length ? Math.round(입주 / rs.length * 100) : 0) + '%;background:var(--point)"></i></div></div>' +
+      '<div class="tbl-wrap"><table><thead><tr>' +
+        '<th>호실</th><th>계약자</th><th class="num">청구액</th><th>만기</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div style="padding:12px 16px"><button class="btn sm" data-gob="' + esc(b.id) +
+        '">' + esc(b.이름) + ' 전체 보기</button></div>' +
+    '</div>';
+  }).join('');
+
+  $('#s-contract').innerHTML =
+    '<h1>계약현황 및 정보</h1>' +
+    '<p class="lead">호점별 계약 현황입니다. 호점을 고르면 그 호점의 계약을 자세히 볼 수 있습니다.</p>' +
+    cards;
+}
 
 function renderExpire() {
   var d1 = Number((S.db.설정 || {}).만기알림1 || 60);
@@ -1093,12 +1142,17 @@ function closeModal() { $('#modal').classList.remove('on'); }
 
 function contractModal(contractId, roomId) {
   var c = contractId ? (S.db.계약 || []).filter(function (x) { return x.id === contractId; })[0] : null;
-  c = c || { 호실id: roomId || '', 부가세여부: 'Y' };
-  var roomOpts = (S.db.호실 || []).map(function (r) {
-    var taken = contractOfRoom(r.id);
-    if (taken && taken.id !== c.id) return '';
-    return '<option value="' + esc(r.id) + '"' + (r.id === c.호실id ? ' selected' : '') + '>' +
-      esc(branchName(r.호점id) + ' ' + r.호실명) + '</option>';
+  c = c || { 호실id: roomId || '' };
+
+  // 호실은 목록에서 고르는 select가 아니라 "호점 + 이름 직접입력"이다.
+  // 편집 화면을 열 때는 지금 호실이 속한 호점·이름으로 미리 채운다.
+  var curRoom = roomById(c.호실id);
+  var curBranchId = curRoom ? curRoom.호점id : (S.branch !== 'all' ? S.branch : '');
+  var curRoomName = curRoom ? curRoom.호실명 : '';
+
+  var branchOpts = branches().map(function (b) {
+    return '<option value="' + esc(b.id) + '"' + (b.id === curBranchId ? ' selected' : '') + '>' +
+      esc(b.이름) + '</option>';
   }).join('');
 
   var f = function (key, label, type, extra) {
@@ -1111,7 +1165,12 @@ function contractModal(contractId, roomId) {
 
   openModal(contractId ? '계약 상세' : '계약 등록',
     '<div class="fgrid">' +
-      '<label class="fld full"><span>호실</span><select data-c="호실id">' + roomOpts + '</select></label>' +
+      '<label class="fld"><span>호점</span><select data-c="호점id">' + branchOpts + '</select></label>' +
+      '<label class="fld"><span>호실</span>' +
+        '<input type="text" data-c="호실명" list="roomNameList" value="' + esc(curRoomName) +
+        '" placeholder="예: 3호실, 전용석2">' +
+        '<datalist id="roomNameList"></datalist>' +
+      '</label>' +
       f('업체명', '업체명') + f('사업자번호', '사업자번호') +
       f('계약자명', '계약자명') + f('연락처', '연락처') +
       f('시작일', '계약 시작일', 'date') + f('종료일', '계약 종료일', 'date') +
@@ -1156,6 +1215,39 @@ function contractModal(contractId, roomId) {
 
   wireContractFile(contractId);
   wireVatHint();
+  wireRoomPicker();
+  wireCompanyAutoFill(c);
+}
+
+/** 호점을 고르면, 그 호점에 이미 있는 호실 이름을 자동완성 목록으로 보여준다 */
+function wireRoomPicker() {
+  var 호점 = document.querySelector('#modalBody [data-c="호점id"]');
+  var list = document.querySelector('#modalBody #roomNameList');
+  if (!호점 || !list) return;
+
+  var 채우기 = function () {
+    list.innerHTML = (S.db.호실 || []).filter(function (r) { return r.호점id === 호점.value; })
+      .map(function (r) { return '<option value="' + esc(r.호실명) + '">'; }).join('');
+  };
+  호점.addEventListener('change', 채우기);
+  채우기();
+}
+
+/**
+ * 계약자명을 적으면 업체명 칸을 그대로 채워 준다(개인 임차인은 업체명이 곧 이름인 경우가 많다).
+ * 나중에 정식 상호로 손으로 고칠 수 있고, 한 번 고치면 다시는 덮어쓰지 않는다.
+ */
+function wireCompanyAutoFill(c) {
+  var 계약자 = document.querySelector('#modalBody [data-c="계약자명"]');
+  var 업체 = document.querySelector('#modalBody [data-c="업체명"]');
+  if (!계약자 || !업체) return;
+
+  var 손댐 = String(업체.value || '') !== '';
+  업체.addEventListener('input', function () { 손댐 = true; });
+  계약자.addEventListener('input', function () {
+    if (손댐) return;
+    업체.value = 계약자.value;
+  });
 }
 
 /**
@@ -1244,22 +1336,27 @@ function applyExtract(x) {
 
     if (k === '호점명') return;                 // 호실명과 함께 처리한다
     if (k === '호실명') {
-      // 호실은 조심해서 고른다. "3호실"이 "13호실"에 걸리거나 다른 호점이 잡히면
-      // 계약이 엉뚱한 곳에 등록되므로, 확실할 때만 선택한다.
-      var sel = document.querySelector('#modalBody [data-c="호실id"]');
-      if (!sel || sel.value) return;            // 이미 고른 호실은 건드리지 않는다
-      var norm = function (t) { return String(t || '').replace(/\s/g, ''); };
-      var 후보 = [].filter.call(sel.options, function (o) {
-        if (!o.value) return false;
-        var parts = o.textContent.trim().split(/\s+/);
-        var room = parts[parts.length - 1];               // "3호실"
-        var branch = parts.slice(0, -1).join('');         // "구평본점"
-        if (norm(room) !== norm(v)) return false;         // 호실명은 정확히 일치해야
-        if (x.호점명 && branch && norm(branch).indexOf(norm(x.호점명)) < 0) return false;
-        return true;
-      });
-      if (후보.length === 1) { sel.value = 후보[0].value; 채움.push('호실'); }
-      return;                                   // 후보가 여럿이면 사람이 고르게 둔다
+      // 이미 뭔가 적혀 있으면 손대지 않는다 — 사람이 고른 값이 우선이다.
+      var input = document.querySelector('#modalBody [data-c="호실명"]');
+      if (!input || input.value.trim()) return;
+      input.value = v;
+      채움.push('호실');
+
+      // 호점명도 함께 왔으면 호점 선택도 맞춰 준다(이름이 겹치지 않게 확실할 때만).
+      if (x.호점명) {
+        var bsel = document.querySelector('#modalBody [data-c="호점id"]');
+        if (bsel) {
+          var norm = function (t) { return String(t || '').replace(/\s/g, ''); };
+          var 후보 = [].filter.call(bsel.options, function (o) {
+            return o.value && norm(o.textContent).indexOf(norm(x.호점명)) >= 0;
+          });
+          if (후보.length === 1) {
+            bsel.value = 후보[0].value;
+            bsel.dispatchEvent(new Event('change'));   // 호실 자동완성 목록도 새로 채운다
+          }
+        }
+      }
+      return;
     }
     if (k === '특약') {                         // 특약은 비고칸으로
       var memo = document.querySelector('#modalBody [data-c="비고"]');
@@ -1458,6 +1555,13 @@ $('#content').addEventListener('click', function (e) {
   var go_ = t.closest('[data-go]');       if (go_) return go(go_.dataset.go);
   var ec = t.closest('[data-editc]');     if (ec) return contractModal(ec.dataset.editc);
   var nc = t.closest('[data-newc]');      if (nc) return contractModal(null, nc.dataset.newc);
+  var gb = t.closest('[data-gob]');       if (gb) {
+    S.branch = gb.dataset.gob;
+    document.querySelectorAll('#branchSeg button').forEach(function (x) {
+      x.classList.toggle('on', x.dataset.b === S.branch);
+    });
+    return go('contract');
+  }
   var rt = t.closest('[data-rent]');      if (rt) return rentModal(rt.dataset.rent);
   var st = t.closest('[data-settle]');    if (st) return settleModal(st.dataset.settle);
   var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls);

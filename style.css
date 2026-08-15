@@ -151,6 +151,8 @@ input:focus,select:focus{border-color:var(--point);box-shadow:0 0 0 3px color-mi
 .brow .t .r em{font-style:normal;color:var(--text);font-weight:700}
 .bar{height:8px;border-radius:5px;background:var(--track);display:flex;overflow:hidden}
 .bar i{display:block;height:100%}
+.rowlink{cursor:pointer}
+.rowlink:hover td{background:var(--bg)}
 
 .todo{padding:6px 0}
 .tr{display:flex;align-items:center;gap:11px;padding:11px 18px;cursor:pointer;border-left:3px solid transparent}
