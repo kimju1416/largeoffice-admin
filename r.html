@@ -61,19 +61,20 @@ if (!TOKEN) {
 }
 
 function render(d) {
-  var 미납 = (d.전기 || []).filter(function (x) { return x.납부여부 !== 'Y' && Number(x.청구액) > 0; });
+  var 미납 = (d.전기 || []).filter(function (x) { return x.상태 !== '완료' && Number(x.청구액) > 0; });
 
   var notices = (d.공지 || []).slice().reverse().map(function (n) {
     return '<div class="t-notice"><b>' + esc(n.제목) + '</b><p>' + esc(n.내용) + '</p>' +
       '<time>' + esc(String(n.작성일).slice(0, 10)) + '</time></div>';
   }).join('') || '<div class="empty">등록된 공지가 없습니다.</div>';
 
+  var 상태라벨 = { 완료: '납부완료', 부분: '부분납부', 미납: '미납' };
   var power = (d.전기 || []).slice().reverse().slice(0, 12).map(function (x) {
-    return '<tr><td>' + esc(x.년월) + '</td>' +
+    var st = x.상태 === '완료' ? 'b-ok' : x.상태 === '부분' ? 'b-warn' : 'b-err';
+    return '<tr><td>' + x.년 + '년 ' + x.분기 + '분기</td>' +
       '<td class="num">' + (Number(x.사용량) || 0).toFixed(1) + ' <span class="mini">KW</span></td>' +
       '<td class="num"><b>' + won(x.청구액) + '</b></td>' +
-      '<td>' + (x.납부여부 === 'Y' ? '<span class="badge b-ok">납부완료</span>' :
-        '<span class="badge b-err">미납</span>') + '</td></tr>';
+      '<td><span class="badge ' + st + '">' + (상태라벨[x.상태] || x.상태) + '</span></td></tr>';
   }).join('') || '<tr><td colspan="4" class="empty">사용 내역이 없습니다.</td></tr>';
 
   var books = (d.예약 || []).filter(function (r) {
@@ -97,7 +98,7 @@ function render(d) {
       '<div class="card-h"><b style="color:var(--err)">미납 안내</b></div>' +
       '<div style="padding:13px 16px;font-size:13.5px;line-height:1.8">' +
       미납.map(function (x) {
-        return esc(x.년월) + ' 냉난방기 사용료 <b>' + won(x.청구액) + '원</b>';
+        return x.년 + '년 ' + x.분기 + '분기 냉난방기 사용료 <b>' + won(x.청구액) + '원</b>';
       }).join('<br>') + '</div></div>' : '') +
 
     '<div class="t-sec"><h3>공지사항</h3><div class="card">' + notices + '</div></div>' +

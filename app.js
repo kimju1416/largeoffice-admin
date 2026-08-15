@@ -603,86 +603,107 @@ function kv(k, v) {
    화면: 냉난방기 정산
    ═══════════════════════════════════════════════ */
 
+/** 전기검침 맵에서 값을 꺼낸다 — 계약id+년월 */
+function readingOf(계약id, ym) {
+  var r = (S.db.전기검침 || []).filter(function (x) { return x.계약id === 계약id && x.년월 === ym; })[0];
+  return r ? r.검침값 : '';
+}
+
+/** 전기분기 레코드 — 계약id+년+분기 */
+function quarterOf(계약id, 연, 분기) {
+  return (S.db.전기분기 || []).filter(function (x) {
+    return x.계약id === 계약id && Number(x.년) === 연 && Number(x.분기) === 분기;
+  })[0];
+}
+
 function renderPower() {
+  if (!S.powerYear) S.powerYear = today.getFullYear();
+  var 연 = S.powerYear;
   var 단가 = Number((S.db.설정 || {}).전기단가 || 200);
-  var 대상월 = S.powerYm || prevYm();
   var act = activeContracts();
 
-  var body = act.map(function (c) {
-    var t = ctxOf(c);
-    var cur = (S.db.전기 || []).filter(function (x) { return x.계약id === c.id && x.년월 === 대상월; })[0];
-    var prev = (S.db.전기 || []).filter(function (x) { return x.계약id === c.id && x.년월 < 대상월; })
-      .sort(function (a, b) { return a.년월 < b.년월 ? 1 : -1; })[0];
-    var 이전 = cur ? Number(cur.이전KW) : (prev ? Number(prev.현재KW) : 0);
-    var 현재 = cur ? Number(cur.현재KW) : '';
-    var 사용 = cur ? Number(cur.사용량) : '';
-    var 금액 = cur ? Number(cur.청구액) : '';
-    return '<tr data-pc="' + esc(c.id) + '">' +
-      '<td><b>' + roomLabel(c) + '</b></td><td>' + esc(c.업체명) + '</td>' +
-      '<td class="num"><input type="number" step="0.1" class="pw-prev" value="' + 이전 + '" style="width:92px;text-align:right"></td>' +
-      '<td class="num"><input type="number" step="0.1" class="pw-cur" value="' + 현재 + '" style="width:92px;text-align:right"></td>' +
-      '<td class="num pw-use">' + (사용 === '' ? '<span class="sub">—</span>' : 사용.toFixed(1) + ' <span class="mini">KW</span>') + '</td>' +
-      '<td class="num pw-amt">' + (금액 === '' ? '<span class="sub">—</span>' : '<b>' + won(금액) + '</b>') + '</td>' +
-      '<td>' + (cur && cur.문자발송일 ? '<span class="badge b-blue">발송됨</span>' : '<span class="badge b-gray">대기</span>') + '</td>' +
-      '<td>' + (cur ? (cur.납부여부 === 'Y' ? '<span class="badge b-ok">납부</span>' : '<span class="badge b-err">미납</span>') : '<span class="sub">—</span>') + '</td>' +
-      '</tr>';
+  // ── 카드 1: 검침값 입력 (전년 12월 기준값 + 1~12월) ──
+  var readHead = '<th>호실 / 업체명</th><th class="mon">전년 12월</th>' +
+    Array.from({ length: 12 }, function (_, i) { return '<th class="mon">' + (i + 1) + '월</th>'; }).join('');
+
+  var readBody = act.map(function (c) {
+    var cell = function (ym) {
+      var v = readingOf(c.id, ym);
+      return '<td class="mon"><input type="number" step="0.1" class="pw-read" ' +
+        'data-cid="' + esc(c.id) + '" data-ym="' + ym + '" data-orig="' + v + '" value="' + v + '"></td>';
+    };
+    var cells = [cell((연 - 1) + '-12')];
+    for (var m = 1; m <= 12; m++) cells.push(cell(연 + '-' + pad2(m)));
+    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
+      cells.join('') + '</tr>';
   }).join('');
 
-  var actIds = {};
-  act.forEach(function (c) { actIds[c.id] = 1; });
-  // 표에 보이는 기준(현재 호점·입주중)과 발송 대상을 일치시킨다
-  var 발송대상 = (S.db.전기 || []).filter(function (x) {
-    return actIds[x.계약id] && x.년월 === 대상월 && !x.문자발송일 && Number(x.청구액) > 0;
-  }).length;
+  // ── 카드 2: 분기별 청구·납부 ──
+  var 상태라벨 = { 완료: '납부완료', 부분: '부분납부', 미납: '미납', 불일치: '청구액과불일치' };
+  var qHead = '<th>호실 / 업체명</th>' + [1, 2, 3, 4].map(function (q) {
+    return '<th colspan="3">' + q + '분기</th>';
+  }).join('');
+  var qSubhead = '<th></th>' + [1, 2, 3, 4].map(function () {
+    return '<th class="num">사용량</th><th class="num">청구액</th><th>상태 · 문자</th>';
+  }).join('');
+
+  var qBody = act.map(function (c) {
+    var cells = [1, 2, 3, 4].map(function (q) {
+      var x = quarterOf(c.id, 연, q);
+      if (!x) return '<td class="num sub">—</td><td class="num sub">—</td><td class="sub">검침 대기</td>';
+      var 자동상태 = x.상태 === '완료' && Number(x.입금액) !== Number(x.청구액) ? '불일치' : x.상태;
+      var st = 자동상태 === '완료' ? 'b-ok' : 자동상태 === '부분' ? 'b-warn' : 자동상태 === '불일치' ? 'b-blue' : 'b-err';
+      return '<td class="num">' + (Number(x.사용량).toFixed(1)) + ' <span class="mini">KW</span></td>' +
+        '<td class="num"><b>' + won(x.청구액) + '</b></td>' +
+        '<td><span class="badge ' + st + '" data-pq="' + esc(x.id) + '" style="cursor:pointer">' +
+        esc(상태라벨[자동상태] || 자동상태) + '</span> ' +
+        '<button class="btn sm" data-powerbill="' + esc(x.id) + '" style="padding:0 8px;height:26px;font-size:11.5px">' +
+        (x.문자발송일 ? '재발송' : '문자') + '</button></td>';
+    });
+    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' + cells.join('') + '</tr>';
+  }).join('');
+
+  var 연옵션 = yearOptions().map(function (y) {
+    return '<option value="' + y + '"' + (y === 연 ? ' selected' : '') + '>' + y + '년</option>';
+  }).join('');
 
   $('#s-power').innerHTML =
     '<h1>냉난방기 정산관리</h1>' +
-    '<p class="lead">월말 검침값만 넣으면 사용량과 청구액이 자동 계산됩니다. 저장한 뒤 문자를 보냅니다.</p>' +
-    '<div class="card"><div class="filters">' +
-      '<input type="month" id="pwYm" value="' + 대상월 + '" style="height:34px">' +
-      '<span class="sub" style="font-size:12.5px">단가</span>' +
-      '<input type="number" id="pwRate" value="' + 단가 + '" style="width:82px">' +
-      '<span class="sub" style="font-size:12.5px">원 / KW</span>' +
-      '<div class="spacer"></div>' +
-      '<button class="btn sm" data-xls="power"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
-      '<button class="btn sm" id="pwSave">검침값 저장</button>' +
-      '<button class="btn sm pri" id="pwSend"' + (발송대상 ? '' : ' disabled') + '>청구 문자 발송 (' + 발송대상 + ')</button>' +
-    '</div><div class="tbl-wrap"><table><thead><tr>' +
-      '<th>호실</th><th>업체명</th><th class="num" data-opt>이전 검침</th>' +
-      '<th class="num" data-opt>현재 검침</th>' +
-      '<th class="num">사용량</th><th class="num">청구액</th><th>문자</th><th>납부</th>' +
-      '</tr></thead><tbody id="pwBody">' +
-      (body || '<tr><td colspan="8" class="empty">입주중인 계약이 없습니다.</td></tr>') +
-      '</tbody></table></div></div>';
+    '<p class="lead">검침값만 넣으면 3개월 단위(분기) 사용량과 청구액이 자동 계산됩니다. ' +
+    '1분기는 전년 12월, 2~4분기는 3개월 전 검침값을 기준으로 계산됩니다.</p>' +
 
-  var recalc = function () {
-    var rate = Number($('#pwRate').value) || 0;
-    [].forEach.call(document.querySelectorAll('#pwBody tr[data-pc]'), function (tr) {
-      var p = Number(tr.querySelector('.pw-prev').value) || 0;
-      var c = tr.querySelector('.pw-cur').value;
-      if (c === '') {
-        tr.querySelector('.pw-use').innerHTML = '<span class="sub">—</span>';
-        tr.querySelector('.pw-amt').innerHTML = '<span class="sub">—</span>';
-        return;
-      }
-      var use = Math.round((Number(c) - p) * 10) / 10;
-      tr.querySelector('.pw-use').innerHTML = use.toFixed(1) + ' <span class="mini">KW</span>';
-      tr.querySelector('.pw-amt').innerHTML = '<b>' + won(Math.round(use * rate)) + '</b>';
-    });
-  };
-  var pwSec = $('#s-power');
-  if (!pwSec.dataset.wired) {   // 렌더마다 리스너가 쌓이는 것 방지
-    pwSec.dataset.wired = '1';
-    pwSec.addEventListener('input', function (e) {
-      if (e.target.matches('.pw-prev,.pw-cur,#pwRate')) recalc();
-    });
-  }
-  $('#pwYm').addEventListener('change', function () { S.powerYm = this.value; renderPower(); });
+    '<div class="card" style="margin-bottom:16px"><div class="filters">' +
+      '<select id="pwYearSel" class="mini-sel" style="width:88px">' + 연옵션 + '</select>' +
+      '<span class="sub" style="font-size:12.5px">단가 ' + won(단가) + '원/KW · 설정에서 바꿀 수 있습니다</span>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn sm pri" id="pwSave">검침값 저장</button>' +
+    '</div><div class="tbl-wrap"><table class="pay-tbl wide"><thead><tr>' + readHead + '</tr></thead>' +
+    '<tbody id="pwReadBody">' + (readBody || '<tr><td colspan="14" class="empty">입주중인 계약이 없습니다.</td></tr>') +
+    '</tbody></table></div></div>' +
+
+    '<div class="card"><div class="card-h"><b>분기별 청구 현황</b>' +
+      '<button class="btn sm" style="margin-left:auto" data-xls="power">엑셀</button></div>' +
+    '<div class="tbl-wrap"><table class="pay-tbl wide"><thead><tr>' + qHead + '</tr><tr>' + qSubhead + '</tr></thead>' +
+    '<tbody>' + (qBody || '<tr><td colspan="13" class="empty">입주중인 계약이 없습니다.</td></tr>') + '</tbody></table></div></div>';
+
+  $('#pwYearSel').addEventListener('change', function () {
+    S.powerYear = Number(this.value);
+    renderPower();
+    fitTables($('#s-power'));
+  });
 }
 
-function prevYm() {
-  var d = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-  return ymOf(d);
+function yearOptions() {
+  // 계약이 걸쳐 있는 모든 연도를 고를 수 있게 한다(최소 올해 앞뒤 1년은 보장)
+  var 연들 = {};
+  연들[today.getFullYear() - 1] = 1; 연들[today.getFullYear()] = 1; 연들[today.getFullYear() + 1] = 1;
+  (S.db.계약 || []).forEach(function (c) {
+    [c.시작일, c.종료일].forEach(function (d) {
+      var y = Number(String(d || '').slice(0, 4));
+      if (y) 연들[y] = 1;
+    });
+  });
+  return Object.keys(연들).map(Number).sort(function (a, b) { return a - b; });
 }
 
 /* ═══════════════════════════════════════════════
@@ -1708,41 +1729,87 @@ $('#content').addEventListener('click', function (e) {
   }
 
   if (t.closest('#pwSave')) return savePower();
-  if (t.closest('#pwSend')) return sendPowerSms();
   if (t.closest('#sendLate')) return sendLateSms();
+  var pq = t.closest('[data-pq]');        if (pq) return powerQuarterModal(pq.dataset.pq);
+  var pb = t.closest('[data-powerbill]'); if (pb) return powerBillModal(pb.dataset.powerbill);
 });
 
+/** 검침값 입력 표에서 바뀐 칸만 모아, 계약별로 한 번씩 저장한다 */
 function savePower() {
-  var 목록 = [].map.call(document.querySelectorAll('#pwBody tr[data-pc]'), function (tr) {
-    return {
-      계약id: tr.dataset.pc,
-      이전KW: tr.querySelector('.pw-prev').value,
-      현재KW: tr.querySelector('.pw-cur').value
-    };
-  }).filter(function (x) { return x.현재KW !== ''; });
-  if (!목록.length) return toast('현재 검침값을 입력해 주세요.', true);
-  api('savePower', { 년월: $('#pwYm').value, 단가: $('#pwRate').value, 목록: 목록 })
-    .then(function (d) { toast(d.건수 + '건 저장 · 합계 ' + won(d.합계) + '원'); loadAll(true); })
-    .catch(function (e) { toast(e.message, true); });
+  var byContract = {};
+  document.querySelectorAll('#pwReadBody .pw-read').forEach(function (inp) {
+    if (inp.value === '' && !inp.dataset.orig) return;   // 원래도 비었고 그대로면 건너뜀
+    if (inp.value === (inp.dataset.orig || '')) return;   // 안 바뀐 칸은 안 보낸다
+    var cid = inp.dataset.cid;
+    (byContract[cid] = byContract[cid] || {})[inp.dataset.ym] = inp.value;
+  });
+  var ids = Object.keys(byContract);
+  if (!ids.length) return toast('바뀐 검침값이 없습니다.', true);
+
+  Promise.all(ids.map(function (cid) {
+    return api('saveElectric', { 계약id: cid, 검침: byContract[cid] });
+  })).then(function () {
+    toast(ids.length + '개 계약의 검침값을 저장했습니다.'); loadAll(true);
+  }).catch(function (e) { toast(e.message, true); });
 }
 
-function sendPowerSms() {
-  var ym = $('#pwYm').value;
-  var actIds = {};
-  activeContracts().forEach(function (c) { actIds[c.id] = 1; });
-  // 화면 표와 같은 기준 — 다른 호점·퇴실 계약으로 문자가 새지 않게
-  var 대상 = (S.db.전기 || []).filter(function (x) {
-    return actIds[x.계약id] && x.년월 === ym && !x.문자발송일 && Number(x.청구액) > 0;
-  }).map(function (x) {
-    return { 계약id: x.계약id, 전기id: x.id, 유형: '전기료',
-      값: { 년: ym.slice(0, 4), 월: String(Number(ym.slice(5, 7))),
-            사용량: x.사용량, 단가: won(x.단가), 청구액: won(x.청구액) } };
-  });
-  if (!대상.length) return toast('보낼 대상이 없습니다.', true);
-  if (!confirmSend(대상.length, '전기료 안내')) return;
-  api('sendManual', { 대상: 대상 })
-    .then(function (d) { sentToast(d); loadAll(true); })
-    .catch(function (e) { toast(e.message, true); });
+/** 분기 정산 — 월세체크의 상태 수동 지정과 같은 방식 */
+function powerQuarterModal(qid) {
+  var x = (S.db.전기분기 || []).filter(function (r) { return r.id === qid; })[0];
+  if (!x) return;
+  var c = (S.db.계약 || []).filter(function (r) { return r.id === x.계약id; })[0] || {};
+  var 상태라벨 = { 완료: '납부완료', 부분: '부분납부', 미납: '미납', 불일치: '청구액과불일치' };
+  var 상태옵션 = ['', '완료', '부분', '미납', '불일치'].map(function (v) {
+    return '<option value="' + v + '"' + (v === '' ? ' selected' : '') + '>' +
+      (v === '' ? '자동 (입금액 기준)' : 상태라벨[v]) + '</option>';
+  }).join('');
+
+  openModal(x.년 + '년 ' + x.분기 + '분기 전기료 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
+    '<div class="fgrid">' +
+    '<label class="fld"><span>청구액</span><input type="text" value="' + won(x.청구액) + '" disabled></label>' +
+    '<label class="fld"><span>입금액</span><input type="number" id="pqAmt" value="' + (Number(x.입금액) || 0) + '"></label>' +
+    '<label class="fld full"><span>상태</span><select id="pqStatus">' + 상태옵션 + '</select></label>' +
+    '</div><p class="mini" style="margin-top:12px">입금액을 청구액과 같게 넣으면 납부완료, 적게 넣으면 부분납부, 0이면 미납으로 자동 계산됩니다. ' +
+    '상태를 직접 고르면 그 값을 그대로 씁니다.</p>',
+    [{ label: '취소', on: closeModal },
+     { label: '저장', pri: true, on: function () {
+        var 선택 = $('#pqStatus').value;
+        api('setElectricQuarter', {
+          id: qid, 입금액: $('#pqAmt').value, 상태: 선택 === '불일치' ? '완료' : 선택
+        }).then(function () { closeModal(); toast('저장했습니다.'); loadAll(true); })
+          .catch(function (e) { toast(e.message, true); });
+     } }]);
+}
+
+/** 분기 청구 문자 — 발송 전에 내용을 고칠 수 있다 */
+function powerBillModal(qid) {
+  var x = (S.db.전기분기 || []).filter(function (r) { return r.id === qid; })[0];
+  if (!x) return;
+  var c = (S.db.계약 || []).filter(function (r) { return r.id === x.계약id; })[0] || {};
+  var t = ctxOf(c);
+  var s = S.db.설정 || {};
+  var 끝월 = x.분기 * 3;
+  var 시작월표시 = x.분기 == 1 ? (x.년 - 1) + '.12' : x.년 + '.' + pad2(끝월 - 3);
+  var 기본문구 = x.문자내용 || (
+    '[라지오피스 ' + t.호점 + ']\n' + x.년 + '년 ' + x.분기 + '분기 냉난방기 사용료 안내드립니다.\n\n' +
+    '· 호실: ' + t.호실 + ' (' + (c.업체명 || '') + ')\n' +
+    '· 검침기간: ' + 시작월표시 + ' ~ ' + x.년 + '.' + pad2(끝월) + '\n' +
+    '· 사용량: ' + x.사용량 + ' KW\n· 단가: ' + won(x.단가) + '원\n· 청구액: ' + won(x.청구액) + '원\n\n' +
+    '입금계좌: ' + (s.입금계좌 || '') + '\n문의: ' + (s.문의번호 || '')
+  );
+
+  openModal('청구 문자 — ' + x.년 + '년 ' + x.분기 + '분기 · ' + t.호실 + ' ' + (c.업체명 || ''),
+    '<label class="fld full"><span>문자 내용 (고칠 수 있습니다)</span>' +
+    '<textarea id="pbMsg" style="min-height:220px">' + esc(기본문구) + '</textarea></label>',
+    [{ label: '취소', on: closeModal },
+     { label: '발송', pri: true, on: function () {
+        var 내용 = $('#pbMsg').value.trim();
+        if (!내용) return toast('문자 내용을 입력해 주세요.', true);
+        if (!confirmSend(1, '전기료 안내')) return;
+        api('sendManual', { 대상: [{ 계약id: c.id, 전기id: qid, 유형: '전기료', 내용: 내용 }] })
+          .then(function (d) { closeModal(); sentToast(d); loadAll(true); })
+          .catch(function (e) { toast(e.message, true); });
+     } }]);
 }
 
 /**
