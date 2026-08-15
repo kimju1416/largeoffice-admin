@@ -913,21 +913,45 @@ function renderOut() {
     var s = (S.db.퇴실정산 || []).filter(function (x) { return x.계약id === c.id; })[0];
     return '<tr><td class="sub">' + fmtD(c.퇴실일) + '</td><td>' + esc(t.호점) + '</td>' +
       '<td><b>' + esc(t.호실) + '</b></td><td>' + esc(c.업체명) + '</td><td>' + esc(c.계약자명) + '</td>' +
+      '<td class="sub">' + esc(c.연락처 || '') + '</td>' +
       '<td class="sub">' + shortD(c.시작일) + ' ~ ' + shortD(c.종료일) + '</td>' +
       '<td class="num">' + won(c.예치금) + '</td>' +
-      '<td>' + (s ? '<span class="badge b-ok">반환 ' + won(s.반환액) + '원</span>' :
-        '<button class="btn sm pri" data-settle="' + esc(c.id) + '">정산</button>') + '</td></tr>';
+      '<td class="num">' + (Number(c.기타예치금) ? won(c.기타예치금) : '<span class="sub">—</span>') + '</td>' +
+      '<td class="num">' + (Number(c.퇴거청소비) ? won(c.퇴거청소비) : '<span class="sub">—</span>') + '</td>' +
+      '<td><input type="text" class="mini-inp" data-outn="' + esc(c.id) +
+        '" value="' + esc(c.비고 || '') + '" placeholder="메모"></td>' +
+      '<td>' + (s ? '<span class="badge b-ok">반환 ' + won(s.반환액) + '원</span> ' +
+          '<button class="btn sm" data-settle="' + esc(c.id) + '">수정</button>'
+        : '<button class="btn sm pri" data-settle="' + esc(c.id) + '">정산</button>') + '</td>' +
+      '<td>' +
+        '<button class="btn sm" data-editc="' + esc(c.id) + '">상세</button> ' +
+        '<button class="btn sm" data-restore="' + esc(c.id) + '">복원</button> ' +
+        '<button class="btn sm" data-delc="' + esc(c.id) + '" style="color:var(--err)">완전삭제</button>' +
+      '</td></tr>';
   }).join('');
 
   $('#s-out').innerHTML =
     '<h1>퇴실관리</h1>' +
-    '<p class="lead">계약현황에서 퇴실 체크를 하면 이곳으로 넘어옵니다. 예치금에서 차감할 항목을 넣으면 반환액이 계산됩니다.</p>' +
+    '<p class="lead">계약현황에서 퇴실 체크를 하면 이곳으로 넘어옵니다. 예치금에서 차감할 항목을 넣으면 반환액이 계산됩니다. ' +
+    '«상세»는 계약현황과 같은 정보를 보여줍니다. «복원»은 실수로 퇴실 처리했을 때 입주중으로 되돌립니다.</p>' +
     '<div class="card"><div class="card-h"><b>퇴실자 목록</b><span class="sp">' + list.length + '건</span>' +
     '<button class="btn sm" style="margin-left:auto" data-xls="out">엑셀</button></div>' +
-    '<div class="tbl-wrap"><table><thead><tr><th>퇴실일</th><th data-opt>호점</th><th>호실</th><th>업체명</th>' +
-    '<th data-opt>계약자</th><th data-opt>계약기간</th><th class="num">예치금</th><th>정산</th></tr></thead><tbody>' +
-    (body || '<tr><td colspan="8" class="empty">퇴실 처리된 계약이 없습니다.</td></tr>') +
+    '<div class="tbl-wrap"><table class="pay-tbl wide"><thead><tr><th>퇴실일</th><th data-opt>호점</th><th>호실</th><th>업체명</th>' +
+    '<th data-opt>계약자</th><th data-opt>연락처</th><th data-opt>계약기간</th><th class="num">예치금</th>' +
+    '<th class="num">기타예치금</th><th class="num">퇴거청소비</th><th>비고</th><th>정산</th><th></th></tr></thead><tbody>' +
+    (body || '<tr><td colspan="13" class="empty">퇴실 처리된 계약이 없습니다.</td></tr>') +
     '</tbody></table></div></div>';
+
+  document.querySelectorAll('#s-out [data-outn]').forEach(function (inp) {
+    var 원값 = inp.value;
+    inp.addEventListener('blur', function () {
+      if (inp.value === 원값) return;
+      원값 = inp.value;
+      api('updateExpireInfo', { 계약id: inp.dataset.outn, 비고: inp.value })
+        .then(function () { toast('저장했습니다.'); })
+        .catch(function (e) { toast(e.message, true); });
+    });
+  });
 }
 
 function renderCust() {
@@ -1461,20 +1485,41 @@ function applyExtract(x) {
   return 채움;
 }
 
+/** 퇴실 처리를 되돌린다 */
+function restoreContract(contractId) {
+  if (!confirm('입주중 상태로 되돌립니다. 진행할까요?')) return;
+  api('restoreContract', { 계약id: contractId })
+    .then(function () { toast('복원했습니다.'); loadAll(true); })
+    .catch(function (e) { toast(e.message, true); });
+}
+
+/** 계약과 딸린 기록을 완전히 지운다 — 되돌릴 수 없다 */
+function deleteContractForever(contractId) {
+  var c = (S.db.계약 || []).filter(function (x) { return x.id === contractId; })[0];
+  var 이름 = c ? c.업체명 : '이 계약';
+  if (!confirm('「' + 이름 + '」 계약과 월세·전기·정산 기록을 전부 지웁니다.\n되돌릴 수 없습니다. 정말 지울까요?')) return;
+  if (!confirm('한 번 더 확인합니다 — 정말 완전히 삭제할까요?')) return;
+  api('deleteContractPermanently', { 계약id: contractId })
+    .then(function () { toast('완전히 삭제했습니다.'); loadAll(true); })
+    .catch(function (e) { toast(e.message, true); });
+}
+
 function settleModal(contractId) {
   var c = (S.db.계약 || []).filter(function (x) { return x.id === contractId; })[0];
   if (!c) return;
   var s = (S.db.퇴실정산 || []).filter(function (x) { return x.계약id === contractId; })[0] || {};
-  var f = function (k, l) {
-    return '<label class="fld"><span>' + l + '</span><input type="number" data-s="' + k + '" value="' +
-      (s[k] || (k === '예치금' ? (c.예치금 || 0) : 0)) + '"></label>';
+  var f = function (k, l, 기본) {
+    var val = s.id ? (s[k] || 0) : (s[k] !== undefined ? s[k] : (기본 !== undefined ? 기본 : 0));
+    return '<label class="fld"><span>' + l + '</span><input type="number" data-s="' + k + '" value="' + val + '"></label>';
   };
   openModal('계약 종료 정산 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
-    '<div class="fgrid">' + f('예치금', '예치금') + f('미납월세', '미납 월세') +
-    f('훼손차감', '호실 훼손 차감') + f('청소비', '청소비') + f('전기료', '미납 전기료') +
+    '<div class="fgrid">' + f('예치금', '예치금', c.예치금 || 0) + f('미납월세', '미납 월세') +
+    f('훼손차감', '호실 훼손 차감') + f('청소비', '청소비', c.퇴거청소비 || 0) + f('전기료', '미납 전기료') +
     f('기타차감', '기타 차감') +
     '<label class="fld full"><span>기타 내용</span><input type="text" data-s="기타내용" value="' +
     esc(s.기타내용 || '') + '"></label></div>' +
+    (Number(c.기타예치금) ? '<p class="mini" style="margin-top:10px">계약에 등록된 기타예치금 ' +
+      won(c.기타예치금) + '원은 이 정산과 별도로 관리자가 직접 확인해 반영해 주세요.</p>' : '') +
     '<div class="kv" style="margin-top:14px;border-top:1px solid var(--border)"><span class="k">반환 금액</span>' +
     '<span class="v" id="stOut" style="font-size:16px;color:var(--point)">—</span></div>',
     [{ label: '취소', on: closeModal },
@@ -1664,6 +1709,8 @@ $('#content').addEventListener('click', function (e) {
   var rt = t.closest('[data-rent]');      if (rt) return rentModal(rt.dataset.rent);
   var st = t.closest('[data-settle]');    if (st) return settleModal(st.dataset.settle);
   var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls);
+  var rs = t.closest('[data-restore]');   if (rs) return restoreContract(rs.dataset.restore);
+  var dc = t.closest('[data-delc]');      if (dc) return deleteContractForever(dc.dataset.delc);
 
   var mt = t.closest('[data-match]');
   if (mt) {
