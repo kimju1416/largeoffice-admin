@@ -465,6 +465,22 @@ function rentYearOptions() {
   return Object.keys(연들).map(Number).sort(function (a, b) { return a - b; });
 }
 
+/**
+ * 무상(렌트프리)인 달들 — 만기일에서 거꾸로 N개월.
+ * 서버 generateRentRows_와 같은 규칙이다(마지막 달부터 센다).
+ */
+function freeMonthsOf(c) {
+  var n = Number(c.렌트프리) || 0;
+  if (!n || !c.종료일) return [];
+  var d = new Date(c.종료일);
+  if (isNaN(d.getTime())) return [];
+  var out = [];
+  for (var i = 0; i < n; i++) {
+    out.push(ymOf(new Date(d.getFullYear(), d.getMonth() - i, 1)));
+  }
+  return out.reverse();
+}
+
 function renderRent() {
   if (!S.rentYear) S.rentYear = today.getFullYear();
   var 연 = S.rentYear;
@@ -503,9 +519,15 @@ function renderRent() {
       return '<td class="mon"><span class="mk ' + k + (diff ? ' diff' : '') + '" data-rent="' + esc(r.id) + '">' +
         (k === 'o' ? 'O' : k === 'p' ? '△' : 'X') + '</span>' + sub + '</td>';
     }).join('');
-    var 무상개월 = Number(c.렌트프리) || 0;
-    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span>' +
-      (무상개월 ? ' <span class="badge b-blue">렌트프리 ' + 무상개월 + '개월</span>' : '') + '</td>' +
+    // 렌트프리는 **만기일 기준 끝에서부터**라, 무상인 달이 다른 해에 있는 일이 흔하다.
+    // 배지에 언제가 무상인지 적어 둔다 — 안 그러면 "렌트프리를 넣었는데 표시가 없다"고 보인다.
+    var 무상들 = freeMonthsOf(c);
+    var 배지 = 무상들.length
+      ? ' <span class="badge b-blue">렌트프리 ' + 무상들.length + '개월 · ' +
+        무상들[0].slice(2).replace('-', '.') +
+        (무상들.length > 1 ? '~' + 무상들[무상들.length - 1].slice(2).replace('-', '.') : '') +
+        '</span>' : '';
+    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span>' + 배지 + '</td>' +
       '<td class="sub">' + esc(c.계약자명 || '') + '</td>' +
       '<td class="sub">' + esc(c.연락처 || '') + '</td>' +
       '<td class="num">' + won(청구) + '</td>' + cells + '</tr>';
@@ -682,9 +704,19 @@ function renderPower() {
   var qBody = act.map(function (c) {
     var cells = [1, 2, 3, 4].map(function (q) {
       var x = quarterOf(c.id, 연, q);
-      // 청구할 근거(분기 끝 달 검침)가 아직 없다 — 무엇이 필요한지 알려 준다
-      if (!x) return '<td class="num sub">—</td><td class="num sub">—</td>' +
-        '<td class="sub mini">' + (q * 3) + '월 검침 필요</td>';
+      // 아직 청구액이 없다 — 두 달치 검침이 다 있어야 계산된다.
+      // 어느 쪽이 비었는지 딱 집어 알려 준다("자동계산이 안 된다"의 대부분이 이것이다).
+      if (!x) {
+        var 끝월 = q * 3;
+        var 끝있 = String(readingOf(c.id, 연 + '-' + pad2(끝월))) !== '';
+        var 시작이름 = q === 1 ? '전년 12월' : (끝월 - 3) + '월';
+        var 시작있 = String(readingOf(c.id, q === 1 ? (연 - 1) + '-12' : 연 + '-' + pad2(끝월 - 3))) !== '';
+        var 안내 = !끝있 ? 끝월 + '월 검침 필요'
+                 : !시작있 ? 시작이름 + ' 검침 필요'
+                 : '계약 시작 전';
+        return '<td class="num sub">—</td><td class="num sub">—</td>' +
+          '<td class="sub mini">' + 안내 + '</td>';
+      }
       var 자동상태 = x.상태 === '완료' && Number(x.입금액) !== Number(x.청구액) ? '불일치' : x.상태;
       var st = 자동상태 === '완료' ? 'b-ok' : 자동상태 === '부분' ? 'b-warn' : 자동상태 === '불일치' ? 'b-blue' : 'b-err';
       return '<td class="num">' + (Number(x.사용량).toFixed(1)) + ' <span class="mini">KW</span></td>' +
@@ -1780,10 +1812,23 @@ function openStatusPicker(el, kind) {
   sel.focus();
   if (sel.showPicker) { try { sel.showPicker(); } catch (e) {} }
 
-  var 닫기 = function () { if (sel.parentNode) sel.parentNode.removeChild(sel); el.style.display = ''; };
-  sel.addEventListener('blur', 닫기);
+  var 닫힘 = false, 처리중 = false;
+  var 닫기 = function () {
+    if (닫힘) return;
+    닫힘 = true;
+    if (sel.parentNode) sel.parentNode.removeChild(sel);
+    el.style.display = '';
+  };
+
+  // 폰에서는 값을 고르는 순간 change보다 blur가 **먼저** 오는 경우가 있다.
+  // 그때 바로 닫아 버리면 고른 값이 저장되지 못한 채 사라진다 —
+  // 그래서 조금 기다렸다가, 그 사이 고른 게 있으면 닫지 않는다.
+  sel.addEventListener('blur', function () {
+    setTimeout(function () { if (!처리중) 닫기(); }, 300);
+  });
 
   sel.addEventListener('change', function () {
+    처리중 = true;
     var v = sel.value;
     닫기();
     // 금액을 모르면 상태만 바꿔 봐야 숫자가 어긋난다 — 입력창을 연다
