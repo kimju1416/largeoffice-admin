@@ -721,9 +721,11 @@ function renderPower() {
         var 끝있 = String(readingOf(c.id, 연 + '-' + pad2(끝월))) !== '';
         var 시작이름 = q === 1 ? '전년 12월' : (끝월 - 3) + '월';
         var 시작있 = String(readingOf(c.id, q === 1 ? (연 - 1) + '-12' : 연 + '-' + pad2(끝월 - 3))) !== '';
+        // 입주도 하기 전 기간은 청구하지 않는다 — 언제부터인지 같이 알려 준다
+        var 시작일 = c.시작일 ? shortD(c.시작일) : '';
         var 안내 = !끝있 ? 끝월 + '월 검침 필요'
                  : !시작있 ? 시작이름 + ' 검침 필요'
-                 : '계약 시작 전';
+                 : '입주 전' + (시작일 ? ' (' + 시작일 + ' 시작)' : '');
         return '<td class="num sub">—</td><td class="num sub">—</td>' +
           '<td class="sub mini">' + 안내 + '</td>';
       }
