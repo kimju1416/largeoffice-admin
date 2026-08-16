@@ -106,6 +106,35 @@ function roomPrefix(r) {
 }
 
 /**
+ * 화면 안에 두는 호점 선택 드롭다운.
+ *
+ * 위쪽 호점 탭과 같은 값(S.branch)을 쓰므로 어느 쪽으로 골라도 결과가 같다.
+ * 탭은 화면이 좁으면 밀려 안 보이는 데다, 표를 보다가 호점을 바꾸려면
+ * 눈을 위로 올려야 해서 화면 안에도 둔다.
+ */
+function branchSelect(id, 전체라벨) {
+  var bs = branches();
+  if (bs.length < 2) return '';
+  return '<label class="bsel"><span>호점</span><select id="' + id + '">' +
+    '<option value="all"' + (S.branch === 'all' ? ' selected' : '') + '>' +
+    esc(전체라벨 || '전체') + '</option>' +
+    bs.map(function (b) {
+      return '<option value="' + esc(b.id) + '"' + (b.id === S.branch ? ' selected' : '') + '>' +
+        esc(b.이름) + '</option>';
+    }).join('') + '</select></label>';
+}
+
+function wireBranchSelect(id) {
+  var el = $('#' + id);
+  if (!el) return;
+  el.addEventListener('change', function () {
+    S.branch = this.value;
+    paintChrome();       // 위쪽 탭 강조도 같이 옮긴다
+    go(S.screen);
+  });
+}
+
+/**
  * 전체 보기일 때는 호점명을 앞에 붙인다 — 호점마다 "1호실"이 있어 구분이 안 되기 때문.
  * 호점명은 따로 감싸 둔다. 폰의 월별 표에서는 이 접두사가 칸을 다 먹어
  * "구평본점 1 / 호실"처럼 끊기므로 그때만 감춘다(위에 호점 탭이 있어 맥락은 남는다).
@@ -392,6 +421,7 @@ function renderContract() {
     '<h1>계약현황 및 정보</h1>' +
     '<p class="lead">호실별 계약 정보입니다. 상세에서 퇴실 체크를 하면 모든 정보가 퇴실관리로 넘어갑니다.</p>' +
     '<div class="card"><div class="filters">' +
+      branchSelect('ctBranch', '전체 호점') +
       '<label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
       '<input type="text" id="ctQ" placeholder="업체명·계약자·호실 검색"></label>' +
       '<div class="spacer"></div>' +
@@ -406,6 +436,8 @@ function renderContract() {
       '<th></th></tr></thead><tbody id="ctBody">' +
       (body || '<tr><td colspan="12" class="empty">등록된 호실이 없습니다. 설정에서 호점·호실을 먼저 추가해 주세요.</td></tr>') +
       '</tbody></table></div></div>';
+
+  wireBranchSelect('ctBranch');
 
   var q = $('#ctQ');
   if (q) q.addEventListener('input', function () {
@@ -438,30 +470,18 @@ function renderRent() {
   var 연 = S.rentYear;
   var act = activeContracts();
 
-  // 올해를 보는 중이면, 지난해 미납이 남아 있는 계약은 그 달부터 앞에 붙여 보여준다.
-  // 그 뒤로는 요청대로 1~12월을 전부 보여준다(예전엔 이번 달까지만 잘랐다).
+  // 고른 해의 1~12월만 보여준다. 지난해 미납이 남아 있어도 앞에 끌어다 붙이지 않는다 —
+  // "2026년"을 골랐는데 25년 10~12월이 섞여 나오면 어느 해를 보는 건지 헷갈린다.
+  // 지난해 미납은 연도를 그 해로 바꿔서 본다.
   var months = [];
-  if (연 === today.getFullYear()) {
-    var 시작YM = 연 + '-01';
-    act.forEach(function (c) {
-      var d = oldestDue(c.id);
-      if (d && String(d.년월) < 시작YM) 시작YM = String(d.년월);
-    });
-    var my = Number(시작YM.slice(0, 4)), mm = Number(시작YM.slice(5, 7));
-    while (my < 연) {
-      months.push(my + '-' + pad2(mm));
-      mm++; if (mm > 12) { mm = 1; my++; }
-    }
-  }
   for (var m = 1; m <= 12; m++) months.push(연 + '-' + pad2(m));
 
   // 이 표만 «wide» — 세로로 세우면 호실 하나가 15줄이 된다.
   // 대신 좁은 화면에서 첫 열(호실·업체명)을 붙박이로 두어 옆으로 밀어도 누구 건지 보이게 한다.
   var head = '<th>호실 / 업체명</th><th data-opt>계약자</th><th data-opt>연락처</th>' +
     '<th class="num">청구액</th>' + months.map(function (ym) {
-    var 라벨 = ym.slice(0, 4) === String(연) ? Number(ym.slice(5, 7)) + '월'
-                                            : ym.slice(2, 4) + '.' + Number(ym.slice(5, 7)) + '월';
-    return '<th class="mon' + (ym === YM ? ' cur' : '') + '">' + 라벨 + '</th>';
+    return '<th class="mon' + (ym === YM ? ' cur' : '') + '">' +
+      Number(ym.slice(5, 7)) + '월</th>';
   }).join('');
 
   var body = act.map(function (c) {
@@ -470,6 +490,12 @@ function renderRent() {
       var r = rentOf(c.id, ym);
       if (!r) return '<td class="mon"><span class="mk n">·</span></td>';
       var 입금 = Number(r.입금액) || 0, 액 = Number(r.청구액) || 0;
+
+      // 렌트프리로 청구액이 0인 달 — 받을 돈이 없으니 «납부완료»로 보이면 안 된다
+      if (!액) {
+        return '<td class="mon"><span class="mk free" data-rent="' + esc(r.id) + '">무상</span></td>';
+      }
+
       var k = r.상태 === '완료' ? 'o' : r.상태 === '부분' ? 'p' : 'x';
       var diff = k === 'o' && 입금 !== 액;
       var sub = 입금 > 0
@@ -477,7 +503,9 @@ function renderRent() {
       return '<td class="mon"><span class="mk ' + k + (diff ? ' diff' : '') + '" data-rent="' + esc(r.id) + '">' +
         (k === 'o' ? 'O' : k === 'p' ? '△' : 'X') + '</span>' + sub + '</td>';
     }).join('');
-    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
+    var 무상개월 = Number(c.렌트프리) || 0;
+    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span>' +
+      (무상개월 ? ' <span class="badge b-blue">렌트프리 ' + 무상개월 + '개월</span>' : '') + '</td>' +
       '<td class="sub">' + esc(c.계약자명 || '') + '</td>' +
       '<td class="sub">' + esc(c.연락처 || '') + '</td>' +
       '<td class="num">' + won(청구) + '</td>' + cells + '</tr>';
@@ -490,8 +518,10 @@ function renderRent() {
 
   $('#s-rent').innerHTML =
     '<h1>월세 체크</h1>' +
-    '<p class="lead">입금 문자가 들어오면 해당 칸이 자동으로 채워집니다. 청구액과 입금액이 다르면 빨간 테두리로 표시됩니다. 칸을 누르면 직접 고칠 수 있습니다.</p>' +
+    '<p class="lead">입금 문자가 들어오면 해당 칸이 자동으로 채워집니다. 칸을 누르면 그 자리에서 ' +
+    '납부완료 · 부분납부 · 미납 · 청구액과불일치를 직접 고를 수 있습니다.</p>' +
     '<div class="card"><div class="filters">' +
+      branchSelect('rtBranch', '전체 호점') +
       '<select id="rentYearSel" class="mini-sel" style="width:88px">' + 연옵션 + '</select>' +
       '<div class="spacer"></div>' +
       '<button class="btn sm" data-xls="rent"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>엑셀</button>' +
@@ -504,10 +534,12 @@ function renderRent() {
       '<span><i class="mk p" style="width:18px;height:18px;font-size:10px">△</i> 부분납부</span>' +
       '<span><i class="mk x" style="width:18px;height:18px;font-size:10px">X</i> 미납</span>' +
       '<span><i class="mk o diff" style="width:18px;height:18px;font-size:10px">O</i> 청구액과 입금액 불일치</span>' +
+      '<span><i class="mk free" style="height:18px;font-size:9.5px">무상</i> 렌트프리</span>' +
       '<span style="margin-left:auto">마감일 매월 ' + ((S.db.설정 || {}).월세마감일 || 1) + '일 · 마감+' +
       ((S.db.설정 || {}).독촉시작일 || 3) + '일부터 ' + ((S.db.설정 || {}).독촉간격일 || 2) + '일 간격 자동 발송</span>' +
     '</div></div>';
 
+  wireBranchSelect('rtBranch');
   $('#rentYearSel').addEventListener('change', function () {
     S.rentYear = Number(this.value);
     renderRent();
@@ -650,7 +682,9 @@ function renderPower() {
   var qBody = act.map(function (c) {
     var cells = [1, 2, 3, 4].map(function (q) {
       var x = quarterOf(c.id, 연, q);
-      if (!x) return '<td class="num sub">—</td><td class="num sub">—</td><td class="sub">검침 대기</td>';
+      // 청구할 근거(분기 끝 달 검침)가 아직 없다 — 무엇이 필요한지 알려 준다
+      if (!x) return '<td class="num sub">—</td><td class="num sub">—</td>' +
+        '<td class="sub mini">' + (q * 3) + '월 검침 필요</td>';
       var 자동상태 = x.상태 === '완료' && Number(x.입금액) !== Number(x.청구액) ? '불일치' : x.상태;
       var st = 자동상태 === '완료' ? 'b-ok' : 자동상태 === '부분' ? 'b-warn' : 자동상태 === '불일치' ? 'b-blue' : 'b-err';
       return '<td class="num">' + (Number(x.사용량).toFixed(1)) + ' <span class="mini">KW</span></td>' +
@@ -673,6 +707,7 @@ function renderPower() {
     '1분기는 전년 12월, 2~4분기는 3개월 전 검침값을 기준으로 계산됩니다.</p>' +
 
     '<div class="card" style="margin-bottom:16px"><div class="filters">' +
+      branchSelect('pwBranch', '전체 호점') +
       '<select id="pwYearSel" class="mini-sel" style="width:88px">' + 연옵션 + '</select>' +
       '<span class="sub" style="font-size:12.5px">단가 ' + won(단가) + '원/KW · 설정에서 바꿀 수 있습니다</span>' +
       '<div class="spacer"></div>' +
@@ -682,10 +717,15 @@ function renderPower() {
     '</tbody></table></div></div>' +
 
     '<div class="card"><div class="card-h"><b>분기별 청구 현황</b>' +
-      '<button class="btn sm" style="margin-left:auto" data-xls="power">엑셀</button></div>' +
+      '<span class="sp">상태를 누르면 그 자리에서 고칠 수 있습니다</span>' +
+      '<button class="btn sm pri" style="margin-left:auto" id="pwBillAll">' +
+      '<svg viewBox="0 0 24 24"><path d="M8 10h8M8 14h5"/>' +
+      '<path d="M21 12a9 9 0 1 1-3.2-6.9L21 8"/></svg>청구 문자 보내기</button>' +
+      '<button class="btn sm" style="margin-left:6px" data-xls="power">엑셀</button></div>' +
     '<div class="tbl-wrap"><table class="pay-tbl wide"><thead><tr>' + qHead + '</tr><tr>' + qSubhead + '</tr></thead>' +
     '<tbody>' + (qBody || '<tr><td colspan="13" class="empty">입주중인 계약이 없습니다.</td></tr>') + '</tbody></table></div></div>';
 
+  wireBranchSelect('pwBranch');
   $('#pwYearSel').addEventListener('change', function () {
     S.powerYear = Number(this.value);
     renderPower();
@@ -752,7 +792,15 @@ function renderContractOverview() {
   $('#s-contract').innerHTML =
     '<h1>계약현황 및 정보</h1>' +
     '<p class="lead">호점별 계약 현황입니다. 호점을 고르면 그 호점의 계약을 자세히 볼 수 있습니다.</p>' +
+    '<div class="card" style="margin-bottom:16px"><div class="filters">' +
+      branchSelect('ctBranchTop', '전체 호점') +
+      '<div class="spacer"></div>' +
+      '<button class="btn sm pri" data-newc=""><svg viewBox="0 0 24 24">' +
+      '<path d="M12 5v14M5 12h14"/></svg>계약 등록</button>' +
+    '</div></div>' +
     cards;
+
+  wireBranchSelect('ctBranchTop');
 }
 
 function renderExpire() {
@@ -781,6 +829,7 @@ function renderExpire() {
       '<td><select class="mini-sel" data-exp="' + esc(x.c.id) + '">' + progOpts(x.c.진행현황) + '</select></td>' +
       '<td><input type="text" class="mini-inp" data-expn="' + esc(x.c.id) +
         '" value="' + esc(x.c.만기비고 || '') + '" placeholder="메모"></td>' +
+      '<td><button class="btn sm" data-expsave="' + esc(x.c.id) + '" disabled>저장</button></td>' +
       '<td><button class="btn sm pri" data-editc="' + esc(x.c.id) + '">연장 등록</button></td></tr>';
   }).join('');
 
@@ -792,30 +841,58 @@ function renderExpire() {
     '<div class="card"><div class="card-h"><b>' + d1 + '일 이내 만기</b><span class="sp">' + list.length + '실</span></div>' +
     '<div class="tbl-wrap"><table><thead><tr><th>남은 기간</th><th data-opt>호점</th><th>호실</th><th>업체명</th>' +
     '<th data-opt>계약자</th><th data-opt>연락처</th><th>만기일</th><th class="num">월세</th>' +
-    '<th>진행현황</th><th>비고</th><th></th></tr></thead><tbody>' +
-    (body || '<tr><td colspan="10" class="empty">만기가 임박한 계약이 없습니다.</td></tr>') +
+    '<th>진행현황</th><th>비고</th><th></th><th></th></tr></thead><tbody>' +
+    (body || '<tr><td colspan="12" class="empty">만기가 임박한 계약이 없습니다.</td></tr>') +
     '</tbody></table></div></div>';
 
   wireExpireEdits();
 }
 
-/** 진행현황·비고 칸은 눌러서 바로 고치고, 손을 떼면 저장한다 */
+/**
+ * 진행현황·비고는 표에서 바로 고치고, 그 줄의 «저장»을 눌러 확정한다.
+ *
+ * 예전에는 칸에서 손을 떼면 알아서 저장했는데, 저장됐는지 알 수 없어
+ * 같은 걸 몇 번씩 고치게 됐다. 그래서 줄마다 버튼을 두고
+ * 고친 게 있을 때만 버튼이 살아나게 했다 — 무엇이 안 저장됐는지 눈에 보인다.
+ */
 function wireExpireEdits() {
-  document.querySelectorAll('#s-expire [data-exp]').forEach(function (sel) {
-    sel.addEventListener('change', function () {
-      api('updateExpireInfo', { 계약id: sel.dataset.exp, 진행현황: sel.value })
-        .then(function () { toast('저장했습니다.'); })
-        .catch(function (e) { toast(e.message, true); });
-    });
-  });
-  document.querySelectorAll('#s-expire [data-expn]').forEach(function (inp) {
-    var 원값 = inp.value;
-    inp.addEventListener('blur', function () {
-      if (inp.value === 원값) return;
-      원값 = inp.value;
-      api('updateExpireInfo', { 계약id: inp.dataset.expn, 만기비고: inp.value })
-        .then(function () { toast('저장했습니다.'); })
-        .catch(function (e) { toast(e.message, true); });
+  document.querySelectorAll('#s-expire [data-expsave]').forEach(function (btn) {
+    var 계약id = btn.dataset.expsave;
+    var 줄 = btn.closest('tr');
+    var sel = 줄.querySelector('[data-exp]'), inp = 줄.querySelector('[data-expn]');
+    var 원래 = { 진행현황: sel ? sel.value : '', 만기비고: inp ? inp.value : '' };
+    var 방금저장함 = false;
+
+    var 살피기 = function () {
+      var 바뀜 = (sel && sel.value !== 원래.진행현황) || (inp && inp.value !== 원래.만기비고);
+      btn.disabled = !바뀜;
+      btn.classList.toggle('pri', !!바뀜);
+      // 아직 아무것도 안 했는데 «저장됨»이라고 하면 저장한 줄 오해한다
+      btn.textContent = 바뀜 || !방금저장함 ? '저장' : '저장됨';
+    };
+    살피기();
+
+    if (sel) sel.addEventListener('change', 살피기);
+    if (inp) inp.addEventListener('input', 살피기);
+
+    btn.addEventListener('click', function () {
+      btn.disabled = true; btn.textContent = '저장 중…';
+      api('updateExpireInfo', {
+        계약id: 계약id,
+        진행현황: sel ? sel.value : '',
+        만기비고: inp ? inp.value : ''
+      }).then(function () {
+        원래 = { 진행현황: sel ? sel.value : '', 만기비고: inp ? inp.value : '' };
+        방금저장함 = true;
+        toast('저장했습니다.');
+        살피기();
+        // 화면 데이터도 맞춰 둔다 — 다른 화면으로 갔다 와도 고친 값이 남는다
+        var c = (S.db.계약 || []).filter(function (x) { return x.id === 계약id; })[0];
+        if (c) { c.진행현황 = 원래.진행현황; c.만기비고 = 원래.만기비고; }
+      }).catch(function (e) {
+        toast(e.message, true);
+        살피기();
+      });
     });
   });
 }
@@ -1279,9 +1356,10 @@ function contractModal(contractId, roomId) {
     '<div class="fgrid">' +
       '<label class="fld"><span>호점</span><select data-c="호점id">' + branchOpts + '</select></label>' +
       '<label class="fld"><span>호실</span>' +
-        '<input type="text" data-c="호실명" list="roomNameList" value="' + esc(curRoomName) +
-        '" placeholder="예: 3호실, 전용석2">' +
-        '<datalist id="roomNameList"></datalist>' +
+        '<select id="roomPick"></select>' +
+        '<input type="text" data-c="호실명" id="roomName" value="' + esc(curRoomName) +
+        '" placeholder="예: 3호실, 전용석2" style="margin-top:6px">' +
+        '<span class="mini" id="roomHint" style="display:block;margin-top:4px"></span>' +
       '</label>' +
       f('업체명', '업체명') + f('사업자번호', '사업자번호') +
       f('계약자명', '계약자명') + f('연락처', '연락처') +
@@ -1327,22 +1405,58 @@ function contractModal(contractId, roomId) {
 
   wireContractFile(contractId);
   wireVatHint();
-  wireRoomPicker();
+  wireRoomPicker(c.호실id || '');
   wireCompanyAutoFill(c);
 }
 
-/** 호점을 고르면, 그 호점에 이미 있는 호실 이름을 자동완성 목록으로 보여준다 */
-function wireRoomPicker() {
+/**
+ * 호실은 두 가지로 넣을 수 있다 — 이미 있는 호실을 목록에서 고르거나, 이름을 직접 적거나.
+ *
+ * 예전에는 자동완성 딸린 글상자 하나였는데, 눌러도 목록만 뜨는 탓에
+ * "고르는 것만 되고 직접 못 쓴다"고 오해하기 쉬웠다. 그래서 목록과 글상자를
+ * 따로 두고, «직접 입력»을 고르면 글상자가 열리게 했다.
+ */
+function wireRoomPicker(현재호실id) {
   var 호점 = document.querySelector('#modalBody [data-c="호점id"]');
-  var list = document.querySelector('#modalBody #roomNameList');
-  if (!호점 || !list) return;
+  var 목록 = $('#roomPick'), 이름칸 = $('#roomName'), 안내 = $('#roomHint');
+  if (!호점 || !목록 || !이름칸) return;
 
-  var 채우기 = function () {
-    list.innerHTML = (S.db.호실 || []).filter(function (r) { return r.호점id === 호점.value; })
-      .map(function (r) { return '<option value="' + esc(r.호실명) + '">'; }).join('');
+  var NEW = '__직접입력__';
+
+  var 채우기 = function (고를이름) {
+    var rs = (S.db.호실 || []).filter(function (r) { return r.호점id === 호점.value; })
+      .sort(function (a, b) { return (a.순서 || 0) - (b.순서 || 0); });
+    var 있음 = rs.some(function (r) { return r.호실명 === 고를이름; });
+    목록.innerHTML =
+      rs.map(function (r) {
+        // 이미 다른 업체가 든 호실은 미리 알려 준다(고르면 저장할 때 막힌다)
+        var c = r.id === 현재호실id ? null : contractOfRoom(r.id);
+        return '<option value="' + esc(r.호실명) + '"' +
+          (r.호실명 === 고를이름 ? ' selected' : '') + '>' + esc(r.호실명) +
+          (c ? ' — 입주중 (' + esc(c.업체명) + ')' : '') + '</option>';
+      }).join('') +
+      '<option value="' + NEW + '"' + (있음 ? '' : ' selected') + '>＋ 새 호실 직접 입력</option>';
+    그리기();
   };
-  호점.addEventListener('change', 채우기);
-  채우기();
+
+  var 그리기 = function () {
+    var 직접 = 목록.value === NEW;
+    이름칸.style.display = 직접 ? '' : 'none';
+    if (!직접) 이름칸.value = 목록.value;
+    if (안내) {
+      안내.textContent = 직접
+        ? '없는 이름을 적으면 그 호실이 새로 만들어집니다.'
+        : '목록에 없으면 «＋ 새 호실 직접 입력»을 고르세요.';
+    }
+  };
+
+  호점.addEventListener('change', function () { 채우기(''); });
+  목록.addEventListener('change', function () {
+    그리기();
+    if (목록.value === NEW) { 이름칸.value = ''; 이름칸.focus(); }
+  });
+
+  채우기(이름칸.value);
 }
 
 /**
@@ -1438,6 +1552,16 @@ function wireContractFile(contractId) {
   });
 }
 
+/** 호실 이름을 채운 뒤, 그 이름이 목록에 있으면 선택도 맞춰 둔다 */
+function syncRoomPick(이름) {
+  var 목록 = $('#roomPick'), 이름칸 = $('#roomName');
+  if (!목록 || !이름칸) return;
+  var 있음 = [].some.call(목록.options, function (o) { return o.value === 이름; });
+  목록.value = 있음 ? 이름 : '__직접입력__';
+  이름칸.style.display = 있음 ? 'none' : '';
+  이름칸.value = 이름;
+}
+
 /** AI가 뽑은 값을 입력칸에 채운다. 비어 있는 칸만 건드린다. */
 function applyExtract(x) {
   var 채움 = [];
@@ -1451,10 +1575,9 @@ function applyExtract(x) {
       // 이미 뭔가 적혀 있으면 손대지 않는다 — 사람이 고른 값이 우선이다.
       var input = document.querySelector('#modalBody [data-c="호실명"]');
       if (!input || input.value.trim()) return;
-      input.value = v;
-      채움.push('호실');
 
-      // 호점명도 함께 왔으면 호점 선택도 맞춰 준다(이름이 겹치지 않게 확실할 때만).
+      // 호점명도 함께 왔으면 호점 선택을 **먼저** 맞춘다(이름이 겹치지 않게 확실할 때만).
+      // 순서가 뒤바뀌면 호점을 바꾸는 순간 호실 목록이 새로 채워지며 방금 넣은 값이 지워진다.
       if (x.호점명) {
         var bsel = document.querySelector('#modalBody [data-c="호점id"]');
         if (bsel) {
@@ -1464,10 +1587,14 @@ function applyExtract(x) {
           });
           if (후보.length === 1) {
             bsel.value = 후보[0].value;
-            bsel.dispatchEvent(new Event('change'));   // 호실 자동완성 목록도 새로 채운다
+            bsel.dispatchEvent(new Event('change'));   // 호실 목록도 새로 채운다
           }
         }
       }
+
+      input.value = v;
+      채움.push('호실');
+      syncRoomPick(v);   // 목록에 있는 이름이면 목록 쪽도 그 호실로 맞춘다
       return;
     }
     if (k === '특약') {                         // 특약은 비고칸으로
@@ -1512,16 +1639,39 @@ function settleModal(contractId) {
     var val = s.id ? (s[k] || 0) : (s[k] !== undefined ? s[k] : (기본 !== undefined ? 기본 : 0));
     return '<label class="fld"><span>' + l + '</span><input type="number" data-s="' + k + '" value="' + val + '"></label>';
   };
+
+  // 아직 안 낸 월세·전기료는 미리 더해 둔다 — 손으로 세다 빠뜨리기 쉬운 자리다.
+  // 처음 정산할 때만 채우고(이미 저장된 정산은 그때 확정한 값을 그대로 쓴다), 고칠 수 있다.
+  // 아직 오지 않은 달까지 세면 안 된다 — 이번 달까지 청구된 것만 미납이다
+  var 미납월세 = (S.db.월세 || []).filter(function (r) {
+    return r.계약id === contractId && r.상태 !== '완료' && String(r.년월) <= YM;
+  }).reduce(function (a, r) {
+    return a + Math.max(0, (Number(r.청구액) || 0) - (Number(r.입금액) || 0));
+  }, 0);
+  var 미납전기 = (S.db.전기분기 || []).filter(function (x) {
+    return x.계약id === contractId && x.상태 !== '완료';
+  }).reduce(function (a, x) {
+    return a + Math.max(0, (Number(x.청구액) || 0) - (Number(x.입금액) || 0));
+  }, 0);
+
   openModal('계약 종료 정산 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
-    '<div class="fgrid">' + f('예치금', '예치금', c.예치금 || 0) + f('미납월세', '미납 월세') +
-    f('훼손차감', '호실 훼손 차감') + f('청소비', '청소비', c.퇴거청소비 || 0) + f('전기료', '미납 전기료') +
+    '<div class="fgrid">' +
+    f('예치금', '예치금', c.예치금 || 0) +
+    f('기타예치금', '기타 예치금', c.기타예치금 || 0) +
+    f('미납월세', '미납 월세', 미납월세) +
+    f('전기료', '미납 전기료(냉난방기)', 미납전기) +
+    f('훼손차감', '호실 훼손 차감') +
+    f('청소비', '청소비', c.퇴거청소비 || 0) +
     f('기타차감', '기타 차감') +
     '<label class="fld full"><span>기타 내용</span><input type="text" data-s="기타내용" value="' +
     esc(s.기타내용 || '') + '"></label></div>' +
-    (Number(c.기타예치금) ? '<p class="mini" style="margin-top:10px">계약에 등록된 기타예치금 ' +
-      won(c.기타예치금) + '원은 이 정산과 별도로 관리자가 직접 확인해 반영해 주세요.</p>' : '') +
-    '<div class="kv" style="margin-top:14px;border-top:1px solid var(--border)"><span class="k">반환 금액</span>' +
-    '<span class="v" id="stOut" style="font-size:16px;color:var(--point)">—</span></div>',
+    (s.id ? '' : '<p class="mini" style="margin-top:10px">예치금·기타예치금·청소비는 계약에서, ' +
+      '미납 월세·전기료는 실제 미납 내역에서 자동으로 채웠습니다. 맞는지 보고 고쳐 주세요.</p>') +
+    '<div class="kv" style="margin-top:14px;border-top:1px solid var(--border)"><span class="k">받은 돈</span>' +
+    '<span class="v" id="stIn">—</span></div>' +
+    '<div class="kv"><span class="k">차감 합계</span><span class="v" id="stCut">—</span></div>' +
+    '<div class="kv"><span class="k">반환 금액</span>' +
+    '<span class="v" id="stOut" style="font-size:17px;color:var(--point);font-weight:700">—</span></div>',
     [{ label: '취소', on: closeModal },
      { label: '저장', pri: true, on: function () {
         var o = { id: s.id || '', 계약id: contractId };
@@ -1536,7 +1686,13 @@ function settleModal(contractId) {
     if (!out) return;   // 모달이 바뀐 뒤 남은 옛 리스너가 터지지 않게
     var v = {};
     document.querySelectorAll('#modalBody [data-s]').forEach(function (el) { v[el.dataset.s] = Number(el.value) || 0; });
-    out.textContent = won((v.예치금 || 0) - (v.미납월세 + v.훼손차감 + v.청소비 + v.전기료 + v.기타차감)) + '원';
+    // 맡아 둔 돈(예치금 + 기타예치금)에서 차감을 뺀 것이 돌려줄 돈 — 서버 계산과 같은 식이다
+    var 받은돈 = (v.예치금 || 0) + (v.기타예치금 || 0);
+    var 차감 = v.미납월세 + v.훼손차감 + v.청소비 + v.전기료 + v.기타차감;
+    $('#stIn').textContent = won(받은돈) + '원';
+    $('#stCut').textContent = '− ' + won(차감) + '원';
+    out.textContent = won(받은돈 - 차감) + '원';
+    out.style.color = 받은돈 - 차감 < 0 ? 'var(--err)' : 'var(--point)';
   };
   $('#modalBody').addEventListener('input', calc);
   calc();
@@ -1586,6 +1742,63 @@ function noticeModal() {
           closeModal(); toast('저장했습니다.'); loadAll(true);
         }).catch(function (e) { toast(e.message, true); });
      } }]);
+}
+
+/* ── 납부 상태를 표에서 바로 고치기 ───────────────
+   원칙은 입금 문자로 자동 갱신이지만, 문자가 안 오거나 다른 계좌로 받은 달은
+   손으로 고쳐야 한다. 칸을 누르면 그 자리에 드롭다운이 열린다.
+   금액이 있어야 뜻이 통하는 «부분납부·불일치»는 입력창(모달)으로 넘긴다. */
+
+var ST_LABEL = { 완료: '납부완료', 부분: '부분납부', 미납: '미납', 불일치: '청구액과불일치' };
+
+/**
+ * @param {Element} el   눌린 표시(월세 칸 또는 전기 분기 배지)
+ * @param {string} kind  'rent' | 'power'
+ */
+function openStatusPicker(el, kind) {
+  var id = kind === 'rent' ? el.dataset.rent : el.dataset.pq;
+  var r = kind === 'rent'
+    ? (S.db.월세 || []).filter(function (x) { return x.id === id; })[0]
+    : (S.db.전기분기 || []).filter(function (x) { return x.id === id; })[0];
+  if (!r) return;
+
+  var 칸 = el.parentNode;
+  if (칸.querySelector('.cell-sel')) return;      // 이미 열려 있다
+  var 청구 = Number(r.청구액) || 0, 입금 = Number(r.입금액) || 0;
+  // 렌트프리처럼 받을 돈이 없는 달은 «납부/미납»을 고르는 게 뜻이 없다 — 입력창으로
+  if (!청구) return kind === 'rent' ? rentModal(id) : powerQuarterModal(id);
+  var 지금 = r.상태 === '완료' && 입금 !== 청구 ? '불일치' : r.상태;
+
+  var sel = document.createElement('select');
+  sel.className = 'cell-sel';
+  sel.innerHTML = ['완료', '부분', '미납', '불일치'].map(function (v) {
+    return '<option value="' + v + '"' + (v === 지금 ? ' selected' : '') + '>' + ST_LABEL[v] + '</option>';
+  }).join('') + '<option value="__more__">금액·날짜까지 입력…</option>';
+
+  el.style.display = 'none';
+  칸.insertBefore(sel, el);
+  sel.focus();
+  if (sel.showPicker) { try { sel.showPicker(); } catch (e) {} }
+
+  var 닫기 = function () { if (sel.parentNode) sel.parentNode.removeChild(sel); el.style.display = ''; };
+  sel.addEventListener('blur', 닫기);
+
+  sel.addEventListener('change', function () {
+    var v = sel.value;
+    닫기();
+    // 금액을 모르면 상태만 바꿔 봐야 숫자가 어긋난다 — 입력창을 연다
+    if (v === '__more__' || v === '부분' || v === '불일치') {
+      return kind === 'rent' ? rentModal(id) : powerQuarterModal(id);
+    }
+    var 금액 = v === '완료' ? 청구 : 0;
+    var action = kind === 'rent' ? 'setRent' : 'setElectricQuarter';
+    var body = kind === 'rent'
+      ? { id: id, 입금액: 금액, 입금일: fmtD(today), 상태: v }
+      : { id: id, 입금액: 금액, 상태: v };
+    api(action, body)
+      .then(function () { toast(ST_LABEL[v] + '로 바꿨습니다.'); loadAll(true); })
+      .catch(function (e) { toast(e.message, true); });
+  });
 }
 
 function rentModal(rentId) {
@@ -1706,7 +1919,7 @@ $('#content').addEventListener('click', function (e) {
     });
     return go('contract');
   }
-  var rt = t.closest('[data-rent]');      if (rt) return rentModal(rt.dataset.rent);
+  var rt = t.closest('[data-rent]');      if (rt) return openStatusPicker(rt, 'rent');
   var st = t.closest('[data-settle]');    if (st) return settleModal(st.dataset.settle);
   var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls);
   var rs = t.closest('[data-restore]');   if (rs) return restoreContract(rs.dataset.restore);
@@ -1777,7 +1990,8 @@ $('#content').addEventListener('click', function (e) {
 
   if (t.closest('#pwSave')) return savePower();
   if (t.closest('#sendLate')) return sendLateSms();
-  var pq = t.closest('[data-pq]');        if (pq) return powerQuarterModal(pq.dataset.pq);
+  var pq = t.closest('[data-pq]');        if (pq) return openStatusPicker(pq, 'power');
+  if (t.closest('#pwBillAll')) return powerBillPickModal();
   var pb = t.closest('[data-powerbill]'); if (pb) return powerBillModal(pb.dataset.powerbill);
 });
 
@@ -1828,22 +2042,90 @@ function powerQuarterModal(qid) {
      } }]);
 }
 
+/**
+ * 청구 문자 보내기 — 분기를 고르면 그 분기에 청구액이 있는 호실이 다 나온다.
+ * 체크한 호실만 보내고, 문구는 호실마다 자동으로 만들어진다.
+ * (한 건씩 문구를 고쳐 보내려면 표에서 그 줄의 «문자» 버튼을 쓴다)
+ */
+function powerBillPickModal() {
+  var 연 = S.powerYear || today.getFullYear();
+  var 분기 = Math.min(4, Math.max(1, Math.ceil((today.getMonth() + 1) / 3)));
+
+  openModal('냉난방기 청구 문자',
+    '<div class="fgrid">' +
+      '<label class="fld"><span>연도</span><select id="pbYear">' +
+      yearOptions().map(function (y) {
+        return '<option value="' + y + '"' + (y === 연 ? ' selected' : '') + '>' + y + '년</option>';
+      }).join('') + '</select></label>' +
+      '<label class="fld"><span>분기</span><select id="pbQ">' +
+      [1, 2, 3, 4].map(function (q) {
+        return '<option value="' + q + '"' + (q === 분기 ? ' selected' : '') + '>' + q + '분기</option>';
+      }).join('') + '</select></label>' +
+    '</div><div id="pbList" style="margin-top:14px"></div>',
+    [{ label: '취소', on: closeModal },
+     { label: '선택한 곳에 발송', pri: true, on: function () { 보내기(); } }]);
+
+  var 대상 = [];
+
+  var 그리기 = function () {
+    var y = Number($('#pbYear').value), q = Number($('#pbQ').value);
+    대상 = activeContracts().map(function (c) {
+      var x = quarterOf(c.id, y, q);
+      return x && Number(x.청구액) > 0 ? { c: c, x: x } : null;
+    }).filter(Boolean);
+
+    $('#pbList').innerHTML = 대상.length
+      ? '<div class="tbl-wrap"><table><thead><tr><th style="width:34px"></th><th>호실</th>' +
+        '<th>업체명</th><th class="num">사용량</th><th class="num">청구액</th><th>발송</th></tr></thead><tbody>' +
+        대상.map(function (o, i) {
+          return '<tr><td><input type="checkbox" class="pb-ck" data-i="' + i + '" checked></td>' +
+            '<td><b>' + esc(ctxOf(o.c).호실) + '</b></td><td>' + esc(o.c.업체명 || '') + '</td>' +
+            '<td class="num">' + Number(o.x.사용량).toFixed(1) + ' <span class="mini">KW</span></td>' +
+            '<td class="num"><b>' + won(o.x.청구액) + '</b></td>' +
+            '<td class="sub">' + (o.x.문자발송일 ? shortD(o.x.문자발송일) + ' 보냄' : '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '<div class="empty">' + y + '년 ' + q + '분기에 청구할 내역이 없습니다.<br>' +
+        '검침값을 먼저 넣어 주세요 — 분기 끝 달(' + (q * 3) + '월) 검침이 있어야 청구액이 계산됩니다.</div>';
+  };
+
+  var 보내기 = function () {
+    var 고른 = [].filter.call(document.querySelectorAll('#pbList .pb-ck'), function (ck) { return ck.checked; })
+      .map(function (ck) { return 대상[Number(ck.dataset.i)]; });
+    if (!고른.length) return toast('보낼 호실을 골라 주세요.', true);
+    if (!confirmSend(고른.length, '냉난방기 청구')) return;
+    api('sendManual', {
+      대상: 고른.map(function (o) {
+        return { 계약id: o.c.id, 전기id: o.x.id, 유형: '전기료', 내용: powerBillText(o.x, o.c) };
+      })
+    }).then(function (d) { closeModal(); sentToast(d); loadAll(true); })
+      .catch(function (e) { toast(e.message, true); });
+  };
+
+  $('#pbYear').addEventListener('change', 그리기);
+  $('#pbQ').addEventListener('change', 그리기);
+  그리기();
+}
+
+/** 분기 청구 문자 문구 — 한 건씩 보낼 때도, 한꺼번에 보낼 때도 같은 문구를 쓴다 */
+function powerBillText(x, c) {
+  if (x.문자내용) return x.문자내용;
+  var t = ctxOf(c), s = S.db.설정 || {};
+  var 끝월 = x.분기 * 3;
+  var 시작월표시 = Number(x.분기) === 1 ? (x.년 - 1) + '.12' : x.년 + '.' + pad2(끝월 - 3);
+  return '[라지오피스 ' + t.호점 + ']\n' + x.년 + '년 ' + x.분기 + '분기 냉난방기 사용료 안내드립니다.\n\n' +
+    '· 호실: ' + t.호실 + ' (' + (c.업체명 || '') + ')\n' +
+    '· 검침기간: ' + 시작월표시 + ' ~ ' + x.년 + '.' + pad2(끝월) + '\n' +
+    '· 사용량: ' + x.사용량 + ' KW\n· 단가: ' + won(x.단가) + '원\n· 청구액: ' + won(x.청구액) + '원\n\n' +
+    '입금계좌: ' + (s.입금계좌 || '') + '\n문의: ' + (s.문의번호 || '');
+}
+
 /** 분기 청구 문자 — 발송 전에 내용을 고칠 수 있다 */
 function powerBillModal(qid) {
   var x = (S.db.전기분기 || []).filter(function (r) { return r.id === qid; })[0];
   if (!x) return;
   var c = (S.db.계약 || []).filter(function (r) { return r.id === x.계약id; })[0] || {};
   var t = ctxOf(c);
-  var s = S.db.설정 || {};
-  var 끝월 = x.분기 * 3;
-  var 시작월표시 = x.분기 == 1 ? (x.년 - 1) + '.12' : x.년 + '.' + pad2(끝월 - 3);
-  var 기본문구 = x.문자내용 || (
-    '[라지오피스 ' + t.호점 + ']\n' + x.년 + '년 ' + x.분기 + '분기 냉난방기 사용료 안내드립니다.\n\n' +
-    '· 호실: ' + t.호실 + ' (' + (c.업체명 || '') + ')\n' +
-    '· 검침기간: ' + 시작월표시 + ' ~ ' + x.년 + '.' + pad2(끝월) + '\n' +
-    '· 사용량: ' + x.사용량 + ' KW\n· 단가: ' + won(x.단가) + '원\n· 청구액: ' + won(x.청구액) + '원\n\n' +
-    '입금계좌: ' + (s.입금계좌 || '') + '\n문의: ' + (s.문의번호 || '')
-  );
+  var 기본문구 = powerBillText(x, c);
 
   openModal('청구 문자 — ' + x.년 + '년 ' + x.분기 + '분기 · ' + t.호실 + ' ' + (c.업체명 || ''),
     '<label class="fld full"><span>문자 내용 (고칠 수 있습니다)</span>' +
