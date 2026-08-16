@@ -577,6 +577,7 @@ function renderDeposit() {
   var list = (S.db.입금 || []).slice().reverse();
   var 미매칭 = list.filter(function (d) { return d.매칭상태 === '미매칭'; });
   var 자동 = list.filter(function (d) { return d.매칭상태 === '자동매칭'; });
+  var 월세아님 = list.filter(function (d) { return d.매칭상태 === '월세아님'; });
 
   var cards = list.slice(0, 40).map(function (d) {
     var ok = d.매칭상태 === '자동매칭' || d.매칭상태 === '수동매칭';
@@ -586,14 +587,20 @@ function renderDeposit() {
                   : '<path d="M12 8v5"/><path d="M12 17h.01"/><circle cx="12" cy="12" r="9"/>';
     var c = d.매칭계약id ? (S.db.계약 || []).filter(function (x) { return x.id === d.매칭계약id; })[0] : null;
 
+    // 월세에 붙이지 않은 것(미매칭·월세아님)은 목록에서 지울 수 있다 —
+    // 시험 문자나 월세와 무관한 입금이 계속 쌓이면 볼 게 묻힌다.
+    var 지움버튼 = '<button class="btn sm" data-deldep="' + esc(d.id) +
+      '" style="color:var(--err)">삭제</button>';
+
     var mt = none
       ? '<div class="mt"><span class="badge b-err">매칭 실패</span>' +
         '<span class="sub">계약자 명단에서 “' + esc(d.입금자명) + '”을 찾지 못했습니다</span></div>' +
         '<div class="mt">' + rentSelect(d.id) +
         '<button class="btn sm pri" data-match="' + esc(d.id) + '">지정</button>' +
-        '<button class="btn sm" data-notrent="' + esc(d.id) + '">월세 아님</button></div>'
+        '<button class="btn sm" data-notrent="' + esc(d.id) + '">월세 아님</button>' +
+        지움버튼 + '</div>'
       : d.매칭상태 === '월세아님'
-      ? '<div class="mt"><span class="badge b-gray">월세 아님</span></div>'
+      ? '<div class="mt"><span class="badge b-gray">월세 아님</span>' + 지움버튼 + '</div>'
       : '<div class="mt"><span class="badge b-ok">' + esc(d.매칭상태) + '</span>' +
         (c ? '<span class="sub">' + esc(ctxOf(c).호점 + ' ' + ctxOf(c).호실 + ' ' + (c.업체명 || '')) + '</span>' +
              '<span class="ar">→</span><span><b>' + esc(d.매칭항목 || '') + '</b></span>' : '') + '</div>';
@@ -613,7 +620,10 @@ function renderDeposit() {
     '<div class="dep"><div class="card">' +
       '<div class="card-h"><b>수신된 입금 문자</b><span class="sp">' +
       (미매칭.length ? '<span class="badge b-err">미매칭 ' + 미매칭.length + '</span>' : '') +
-      '<span class="badge b-ok">자동매칭 ' + 자동.length + '</span></span></div>' + cards +
+      '<span class="badge b-ok">자동매칭 ' + 자동.length + '</span></span>' +
+      (월세아님.length ? '<button class="btn sm" id="delNotRent" style="margin-left:auto">' +
+        '「월세 아님」 ' + 월세아님.length + '건 지우기</button>' : '') +
+      '</div>' + cards +
     '</div><div class="col">' +
       '<div class="card"><div class="card-h"><b>요약</b></div>' +
         kv('수신 문자', list.length + '건') +
@@ -1983,6 +1993,23 @@ $('#content').addEventListener('click', function (e) {
   if (nr) return api('matchDeposit', { 입금id: nr.dataset.notrent, 월세아님: true })
     .then(function () { toast('월세 아님으로 처리했습니다.'); loadAll(true); })
     .catch(function (e2) { toast(e2.message, true); });
+
+  var dd = t.closest('[data-deldep]');
+  if (dd) {
+    if (!confirm('이 입금 내역을 목록에서 지웁니다. 진행할까요?')) return;
+    return api('deleteDeposit', { ids: [dd.dataset.deldep] })
+      .then(function () { toast('지웠습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+  if (t.closest('#delNotRent')) {
+    var 대상 = (S.db.입금 || []).filter(function (d) { return d.매칭상태 === '월세아님'; })
+      .map(function (d) { return d.id; });
+    if (!대상.length) return toast('지울 내역이 없습니다.', true);
+    if (!confirm('「월세 아님」으로 처리한 ' + 대상.length + '건을 목록에서 지웁니다. 진행할까요?')) return;
+    return api('deleteDeposit', { ids: 대상 })
+      .then(function (d) { toast(d.지움 + '건 지웠습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
 
   var so = t.closest('[data-sendorder]');
   if (so) {
