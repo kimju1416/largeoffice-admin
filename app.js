@@ -1382,11 +1382,7 @@ function contractModal(contractId, roomId) {
   var curRoom = roomById(c.호실id);
   var curBranchId = curRoom ? curRoom.호점id : (S.branch !== 'all' ? S.branch : '');
   var curRoomName = curRoom ? curRoom.호실명 : '';
-
-  var branchOpts = branches().map(function (b) {
-    return '<option value="' + esc(b.id) + '"' + (b.id === curBranchId ? ' selected' : '') + '>' +
-      esc(b.이름) + '</option>';
-  }).join('');
+  var curBranch = branchById(curBranchId);
 
   var f = function (key, label, type, extra) {
     var val = c[key] == null ? '' : c[key];
@@ -1398,7 +1394,13 @@ function contractModal(contractId, roomId) {
 
   openModal(contractId ? '계약 상세' : '계약 등록',
     '<div class="fgrid">' +
-      '<label class="fld"><span>호점</span><select data-c="호점id">' + branchOpts + '</select></label>' +
+      '<label class="fld"><span>호점</span>' +
+        '<select id="branchPick"></select>' +
+        '<input type="hidden" id="branchIdForRooms" value="' + esc(curBranchId) + '">' +
+        '<input type="text" data-c="호점명" id="branchName" value="' + esc(curBranch ? curBranch.이름 : '') +
+        '" placeholder="예: 진평점" style="margin-top:6px">' +
+        '<span class="mini" id="branchHint" style="display:block;margin-top:4px"></span>' +
+      '</label>' +
       '<label class="fld"><span>호실</span>' +
         '<select id="roomPick"></select>' +
         '<input type="text" data-c="호실명" id="roomName" value="' + esc(curRoomName) +
@@ -1449,8 +1451,52 @@ function contractModal(contractId, roomId) {
 
   wireContractFile(contractId);
   wireVatHint();
+  wireBranchPicker(curBranchId);
   wireRoomPicker(c.호실id || '');
   wireCompanyAutoFill(c);
+}
+
+/**
+ * 호점도 호실과 같은 방식 — 목록에서 고르거나 이름을 직접 적는다.
+ *
+ * 다만 새 호점은 관리자만 만들 수 있어(담당 호점으로 매니저를 묶어 둔 뜻이 없어지므로),
+ * 매니저에게는 «새 호점 직접 입력» 선택지를 아예 보여주지 않는다.
+ * 실제로 저장되는 값은 항상 이름(호점명)이고, 목록 선택은 그 이름을 채워 주는 도우미다.
+ */
+function wireBranchPicker(현재호점id) {
+  var 목록 = $('#branchPick'), 이름칸 = $('#branchName'), 안내 = $('#branchHint');
+  var 아이디칸 = $('#branchIdForRooms');
+  if (!목록 || !이름칸) return;
+
+  var NEW = '__직접입력__';
+  var 관리자 = S.me && S.me.권한 === '관리자';
+  var bs = branches();
+
+  var 그리기 = function () {
+    var 직접 = 목록.value === NEW;
+    이름칸.style.display = 직접 ? '' : 'none';
+    if (!직접) {
+      var b = bs.filter(function (x) { return x.id === 목록.value; })[0];
+      이름칸.value = b ? b.이름 : '';
+      아이디칸.value = 목록.value;
+    } else {
+      아이디칸.value = '';
+    }
+    if (안내) {
+      안내.textContent = !관리자 ? ''
+        : 직접 ? '없는 이름을 적으면 그 호점이 새로 만들어집니다.'
+        : '목록에 없으면 «＋ 새 호점 직접 입력»을 고르세요.';
+    }
+  };
+
+  목록.innerHTML = bs.map(function (b) {
+    return '<option value="' + esc(b.id) + '"' + (b.id === 현재호점id ? ' selected' : '') + '>' +
+      esc(b.이름) + '</option>';
+  }).join('') + (관리자 ? '<option value="' + NEW + '"' + (!현재호점id ? ' selected' : '') +
+    '>＋ 새 호점 직접 입력</option>' : '');
+
+  목록.addEventListener('change', 그리기);
+  그리기();
 }
 
 /**
@@ -1461,14 +1507,14 @@ function contractModal(contractId, roomId) {
  * 따로 두고, «직접 입력»을 고르면 글상자가 열리게 했다.
  */
 function wireRoomPicker(현재호실id) {
-  var 호점 = document.querySelector('#modalBody [data-c="호점id"]');
+  var 호점아이디칸 = $('#branchIdForRooms');
   var 목록 = $('#roomPick'), 이름칸 = $('#roomName'), 안내 = $('#roomHint');
-  if (!호점 || !목록 || !이름칸) return;
+  if (!호점아이디칸 || !목록 || !이름칸) return;
 
   var NEW = '__직접입력__';
 
   var 채우기 = function (고를이름) {
-    var rs = (S.db.호실 || []).filter(function (r) { return r.호점id === 호점.value; })
+    var rs = (S.db.호실 || []).filter(function (r) { return r.호점id === 호점아이디칸.value; })
       .sort(function (a, b) { return (a.순서 || 0) - (b.순서 || 0); });
     var 있음 = rs.some(function (r) { return r.호실명 === 고를이름; });
     목록.innerHTML =
@@ -1494,7 +1540,8 @@ function wireRoomPicker(현재호실id) {
     }
   };
 
-  호점.addEventListener('change', function () { 채우기(''); });
+  var branchPick = $('#branchPick');
+  if (branchPick) branchPick.addEventListener('change', function () { 채우기(''); });
   목록.addEventListener('change', function () {
     그리기();
     if (목록.value === NEW) { 이름칸.value = ''; 이름칸.focus(); }
@@ -1623,7 +1670,7 @@ function applyExtract(x) {
       // 호점명도 함께 왔으면 호점 선택을 **먼저** 맞춘다(이름이 겹치지 않게 확실할 때만).
       // 순서가 뒤바뀌면 호점을 바꾸는 순간 호실 목록이 새로 채워지며 방금 넣은 값이 지워진다.
       if (x.호점명) {
-        var bsel = document.querySelector('#modalBody [data-c="호점id"]');
+        var bsel = document.querySelector('#modalBody #branchPick');
         if (bsel) {
           var norm = function (t) { return String(t || '').replace(/\s/g, ''); };
           var 후보 = [].filter.call(bsel.options, function (o) {
