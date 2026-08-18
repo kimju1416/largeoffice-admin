@@ -1826,6 +1826,13 @@ function rentModal(rentId) {
           closeModal(); toast('저장했습니다.'); loadAll(true);
         }).catch(function (e) { toast(e.message, true); });
      } }]);
+
+  // 상태를 «납부완료·미납»으로 직접 고르면 입금액도 그에 맞게 같이 채운다.
+  // 안 그러면 상태만 완료로 바꾸고 입금액은 0인 채로 저장돼 버릴 수 있다.
+  $('#rtStatus').addEventListener('change', function () {
+    if (this.value === '완료') $('#rtAmt').value = Number(r.청구액) || 0;
+    else if (this.value === '미납') $('#rtAmt').value = 0;
+  });
 }
 
 /* ── 엑셀 내려받기 ────────────────────────────── */
@@ -2052,6 +2059,11 @@ function powerQuarterModal(qid) {
         }).then(function () { closeModal(); toast('저장했습니다.'); loadAll(true); })
           .catch(function (e) { toast(e.message, true); });
      } }]);
+
+  $('#pqStatus').addEventListener('change', function () {
+    if (this.value === '완료') $('#pqAmt').value = Number(x.청구액) || 0;
+    else if (this.value === '미납') $('#pqAmt').value = 0;
+  });
 }
 
 /**
