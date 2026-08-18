@@ -540,8 +540,8 @@ function renderRent() {
 
   $('#s-rent').innerHTML =
     '<h1>월세 체크</h1>' +
-    '<p class="lead">입금 문자가 들어오면 해당 칸이 자동으로 채워집니다. 칸을 누르면 그 자리에서 ' +
-    '납부완료 · 부분납부 · 미납 · 청구액과불일치를 직접 고를 수 있습니다.</p>' +
+    '<p class="lead">입금 문자가 들어오면 해당 칸이 자동으로 채워집니다. 칸을 누르면 ' +
+    '납부완료 · 부분납부 · 미납 · 청구액과불일치를 직접 고칠 수 있습니다.</p>' +
     '<div class="card"><div class="filters">' +
       branchSelect('rtBranch', '전체 호점') +
       '<select id="rentYearSel" class="mini-sel" style="width:88px">' + 연옵션 + '</select>' +
@@ -761,7 +761,7 @@ function renderPower() {
     '</tbody></table></div></div>' +
 
     '<div class="card"><div class="card-h"><b>분기별 청구 현황</b>' +
-      '<span class="sp">상태를 누르면 그 자리에서 고칠 수 있습니다</span>' +
+      '<span class="sp">상태를 누르면 직접 고칠 수 있습니다</span>' +
       '<button class="btn sm pri" style="margin-left:auto" id="pwBillAll">' +
       '<svg viewBox="0 0 24 24"><path d="M8 10h8M8 14h5"/>' +
       '<path d="M21 12a9 9 0 1 1-3.2-6.9L21 8"/></svg>청구 문자 보내기</button>' +
@@ -1788,76 +1788,14 @@ function noticeModal() {
      } }]);
 }
 
-/* ── 납부 상태를 표에서 바로 고치기 ───────────────
-   원칙은 입금 문자로 자동 갱신이지만, 문자가 안 오거나 다른 계좌로 받은 달은
-   손으로 고쳐야 한다. 칸을 누르면 그 자리에 드롭다운이 열린다.
-   금액이 있어야 뜻이 통하는 «부분납부·불일치»는 입력창(모달)으로 넘긴다. */
-
-var ST_LABEL = { 완료: '납부완료', 부분: '부분납부', 미납: '미납', 불일치: '청구액과불일치' };
-
 /**
- * @param {Element} el   눌린 표시(월세 칸 또는 전기 분기 배지)
- * @param {string} kind  'rent' | 'power'
+ * 납부 상태 수동 수정 — 칸을 누르면 입력창(모달)을 연다.
+ *
+ * 예전엔 칸 자리에 드롭다운이 바로 열리는 방식이었는데, 일부 폰에서
+ * change보다 blur가 먼저 와 고른 값이 저장 전에 사라지는 일이 실제로
+ * 있었다(대표님이 두 번 겪었다). «저장» 버튼이 있는 입력창은 그런
+ * 이벤트 순서를 안 타서 훨씬 안전하다 — 조금 느려도 확실한 쪽을 택했다.
  */
-function openStatusPicker(el, kind) {
-  var id = kind === 'rent' ? el.dataset.rent : el.dataset.pq;
-  var r = kind === 'rent'
-    ? (S.db.월세 || []).filter(function (x) { return x.id === id; })[0]
-    : (S.db.전기분기 || []).filter(function (x) { return x.id === id; })[0];
-  if (!r) return;
-
-  var 칸 = el.parentNode;
-  if (칸.querySelector('.cell-sel')) return;      // 이미 열려 있다
-  var 청구 = Number(r.청구액) || 0, 입금 = Number(r.입금액) || 0;
-  // 렌트프리처럼 받을 돈이 없는 달은 «납부/미납»을 고르는 게 뜻이 없다 — 입력창으로
-  if (!청구) return kind === 'rent' ? rentModal(id) : powerQuarterModal(id);
-  var 지금 = r.상태 === '완료' && 입금 !== 청구 ? '불일치' : r.상태;
-
-  var sel = document.createElement('select');
-  sel.className = 'cell-sel';
-  sel.innerHTML = ['완료', '부분', '미납', '불일치'].map(function (v) {
-    return '<option value="' + v + '"' + (v === 지금 ? ' selected' : '') + '>' + ST_LABEL[v] + '</option>';
-  }).join('') + '<option value="__more__">금액·날짜까지 입력…</option>';
-
-  el.style.display = 'none';
-  칸.insertBefore(sel, el);
-  sel.focus();
-  if (sel.showPicker) { try { sel.showPicker(); } catch (e) {} }
-
-  var 닫힘 = false, 처리중 = false;
-  var 닫기 = function () {
-    if (닫힘) return;
-    닫힘 = true;
-    if (sel.parentNode) sel.parentNode.removeChild(sel);
-    el.style.display = '';
-  };
-
-  // 폰에서는 값을 고르는 순간 change보다 blur가 **먼저** 오는 경우가 있다.
-  // 그때 바로 닫아 버리면 고른 값이 저장되지 못한 채 사라진다 —
-  // 그래서 조금 기다렸다가, 그 사이 고른 게 있으면 닫지 않는다.
-  sel.addEventListener('blur', function () {
-    setTimeout(function () { if (!처리중) 닫기(); }, 300);
-  });
-
-  sel.addEventListener('change', function () {
-    처리중 = true;
-    var v = sel.value;
-    닫기();
-    // 금액을 모르면 상태만 바꿔 봐야 숫자가 어긋난다 — 입력창을 연다
-    if (v === '__more__' || v === '부분' || v === '불일치') {
-      return kind === 'rent' ? rentModal(id) : powerQuarterModal(id);
-    }
-    var 금액 = v === '완료' ? 청구 : 0;
-    var action = kind === 'rent' ? 'setRent' : 'setElectricQuarter';
-    var body = kind === 'rent'
-      ? { id: id, 입금액: 금액, 입금일: fmtD(today), 상태: v }
-      : { id: id, 입금액: 금액, 상태: v };
-    api(action, body)
-      .then(function () { toast(ST_LABEL[v] + '로 바꿨습니다.'); loadAll(true); })
-      .catch(function (e) { toast(e.message, true); });
-  });
-}
-
 function rentModal(rentId) {
   var r = (S.db.월세 || []).filter(function (x) { return x.id === rentId; })[0];
   if (!r) return;
@@ -1976,7 +1914,7 @@ $('#content').addEventListener('click', function (e) {
     });
     return go('contract');
   }
-  var rt = t.closest('[data-rent]');      if (rt) return openStatusPicker(rt, 'rent');
+  var rt = t.closest('[data-rent]');      if (rt) return rentModal(rt.dataset.rent);
   var st = t.closest('[data-settle]');    if (st) return settleModal(st.dataset.settle);
   var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls);
   var rs = t.closest('[data-restore]');   if (rs) return restoreContract(rs.dataset.restore);
@@ -2064,7 +2002,7 @@ $('#content').addEventListener('click', function (e) {
 
   if (t.closest('#pwSave')) return savePower();
   if (t.closest('#sendLate')) return sendLateSms();
-  var pq = t.closest('[data-pq]');        if (pq) return openStatusPicker(pq, 'power');
+  var pq = t.closest('[data-pq]');        if (pq) return powerQuarterModal(pq.dataset.pq);
   if (t.closest('#pwBillAll')) return powerBillPickModal();
   var pb = t.closest('[data-powerbill]'); if (pb) return powerBillModal(pb.dataset.powerbill);
 });
