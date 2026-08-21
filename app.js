@@ -10,6 +10,14 @@ var S = { token: null, me: null, db: null, branch: 'all', screen: 'home', rentYe
 /** GAS 호출. text/plain으로 보내 프리플라이트를 피하고, 302를 따라간다. */
 var _inflight = {};   // 같은 쓰기 요청 연타(더블클릭) 방지
 
+// 방금 누른 버튼을 기억해 뒀다가, 그 클릭이 실제로 서버 요청을 냈으면
+// 응답이 올 때까지 그 버튼만 "처리 중" 표시로 바꾼다(개별 저장 코드를 건드리지 않고 전부 적용).
+var _lastClickedBtn = null;
+document.addEventListener('click', function (e) {
+  var b = e.target.closest('.btn');
+  if (b) _lastClickedBtn = b;
+}, true);
+
 function api(action, payload) {
   // 조회는 중복 허용, 쓰기는 응답이 오기 전 재호출을 막는다 — GAS는 1~3초 걸려 더블클릭이 흔하다
   var 쓰기 = ['bootstrap', 'login', 'tenant'].indexOf(action) < 0;
@@ -17,6 +25,9 @@ function api(action, payload) {
     return Promise.reject(new Error('처리 중입니다. 잠시만 기다려 주세요.'));
   }
   if (쓰기) _inflight[action] = true;
+  var 누른버튼 = 쓰기 ? _lastClickedBtn : null;
+  if (누른버튼) { 누른버튼.classList.add('loading'); 누른버튼.disabled = true; }
+  document.body.classList.add('busy');
   return fetch(CONFIG.API_URL, {
     method: 'POST',
     redirect: 'follow',
@@ -27,7 +38,11 @@ function api(action, payload) {
       if (!j.ok) throw new Error(j.error || '요청을 처리하지 못했습니다.');
       return j.data;
     })
-    .finally(function () { if (쓰기) delete _inflight[action]; });
+    .finally(function () {
+      if (쓰기) delete _inflight[action];
+      if (누른버튼) { 누른버튼.classList.remove('loading'); 누른버튼.disabled = false; }
+      if (!Object.keys(_inflight).length) document.body.classList.remove('busy');
+    });
 }
 
 /* ── 화면 도구 ───────────────────────────────── */
