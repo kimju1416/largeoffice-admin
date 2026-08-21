@@ -573,6 +573,18 @@ function renderRent() {
    화면: 입금 관리
    ═══════════════════════════════════════════════ */
 
+/**
+ * 문자 전달 앱이 발신번호·필터이름 같은 잡동사니를 앞에 붙여 보낼 때가 있다
+ * (예: "15993333...필터1...[카카오뱅크]\n..."). 화면에는 실제 은행 문자만
+ * 보이게, 첫 「은행명」 대괄호 앞부분을 잘라낸다. 저장된 원문 자체는
+ * 안 건드린다 — 나중에 문제가 생기면 원본 그대로 대조해야 하니까.
+ */
+function cleanSmsText(원문) {
+  var s = String(원문 || '');
+  var i = s.indexOf('[');
+  return i > 0 ? s.slice(i) : s;
+}
+
 function renderDeposit() {
   var list = (S.db.입금 || []).slice().reverse();
   var 미매칭 = list.filter(function (d) { return d.매칭상태 === '미매칭'; });
@@ -605,10 +617,11 @@ function renderDeposit() {
         (c ? '<span class="sub">' + esc(ctxOf(c).호점 + ' ' + ctxOf(c).호실 + ' ' + (c.업체명 || '')) + '</span>' +
              '<span class="ar">→</span><span><b>' + esc(d.매칭항목 || '') + '</b></span>' : '') + '</div>';
 
-    return '<div class="sms"><span class="st ' + ic + '"><svg viewBox="0 0 24 24">' + icon + '</svg></span>' +
+    return '<div class="sms">' +
+      '<span class="st ' + ic + '"><svg viewBox="0 0 24 24">' + icon + '</svg></span>' +
       '<div class="bd"><div class="amt">' + won(d.금액) + '원 <span class="tm">' +
       esc(shortTime(d.수신일시)) + (d.은행 ? ' · ' + esc(d.은행) : '') + '</span></div>' +
-      '<div class="raw">' + esc(d.원문 || '') + '</div>' + mt + '</div></div>';
+      '<div class="raw">' + esc(cleanSmsText(d.원문)) + '</div>' + mt + '</div></div>';
   }).join('') || '<div class="empty">아직 수신된 입금 문자가 없습니다.<br>관리자 폰의 문자 전달 앱 설정을 확인해 주세요.</div>';
 
   var 합계 = list.reduce(function (a, d) { return a + (Number(d.금액) || 0); }, 0);
@@ -623,7 +636,10 @@ function renderDeposit() {
       '<span class="badge b-ok">자동매칭 ' + 자동.length + '</span></span>' +
       (월세아님.length ? '<button class="btn sm" id="delNotRent" style="margin-left:auto">' +
         '「월세 아님」 ' + 월세아님.length + '건 지우기</button>' : '') +
-      '</div>' + cards +
+      '</div><div style="padding:12px 18px 0">' +
+      '<label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
+      '<input type="text" id="depQ" placeholder="입금자명·업체명·금액·은행으로 검색"></label></div>' +
+      cards +
     '</div><div class="col">' +
       '<div class="card"><div class="card-h"><b>요약</b></div>' +
         kv('수신 문자', list.length + '건') +
@@ -657,10 +673,133 @@ function renderDeposit() {
     return '<select data-rentsel="' + esc(depId) + '" style="height:32px">' +
       '<option value="">호실 직접 지정…</option>' + opts + '</select>';
   }
+
+  var dq = $('#depQ');
+  if (dq) dq.addEventListener('input', function () {
+    var v = dq.value.trim();
+    [].forEach.call(document.querySelectorAll('#s-deposit .sms'), function (el) {
+      el.style.display = !v || el.textContent.indexOf(v) >= 0 ? '' : 'none';
+    });
+  });
 }
 
 function kv(k, v) {
   return '<div class="kv"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>';
+}
+
+/* ═══════════════════════════════════════════════
+   화면: 출금 관리 (가계부)
+   ═══════════════════════════════════════════════ */
+
+function renderOutflow() {
+  var list = (S.db.출금 || []).slice().reverse();
+  var 이번달 = list.filter(function (d) { return String(d.수신일시 || '').slice(0, 7) === YM; });
+  var 합계 = list.reduce(function (a, d) { return a + (Number(d.금액) || 0); }, 0);
+  var 이번달합계 = 이번달.reduce(function (a, d) { return a + (Number(d.금액) || 0); }, 0);
+
+  var rows = list.map(function (d) {
+    var 내용 = d.내용 || cleanSmsText(d.원문).slice(0, 60);
+    return '<tr><td class="sub">' + esc(shortTime(d.수신일시)) + '</td>' +
+      '<td class="sub">' + esc(d.은행 || '') + '</td>' +
+      '<td>' + esc(내용) + '</td>' +
+      '<td class="num" style="color:var(--err)">' + won(d.금액) + '원</td>' +
+      '<td><input type="text" class="mini-inp" data-outflownote="' + esc(d.id) +
+        '" value="' + esc(d.비고 || '') + '" placeholder="메모" style="width:170px"></td>' +
+      '<td><button class="btn sm" data-deloutflow="' + esc(d.id) + '" style="color:var(--err)">삭제</button></td></tr>';
+  }).join('');
+
+  $('#s-outflow').innerHTML =
+    '<h1>출금 관리</h1>' +
+    '<p class="lead">관리자 휴대폰에 도착한 카드결제·ATM출금·이체 문자를 그대로 모아 두는 가계부입니다. ' +
+    '입금 관리와는 섞이지 않습니다. 비고 칸에 메모를 적어 두면 나중에 알아보기 쉽습니다.</p>' +
+    '<div class="stats" style="grid-template-columns:repeat(2,1fr)">' +
+      statCard('ic-r', '<path d="M12 8v5"/><path d="M12 17h.01"/><circle cx="12" cy="12" r="9"/>',
+        monthLabel() + ' 출금', won(이번달합계) + '<small>원</small>', 이번달.length + '건') +
+      statCard('ic-w', '<path d="M3 21h18M5 21V8l7-5 7 5v13"/>',
+        '전체 출금', won(합계) + '<small>원</small>', list.length + '건') +
+    '</div>' +
+    '<div class="card"><div class="card-h"><b>출금 내역</b><span class="sp">' + list.length + '건</span>' +
+    '<button class="btn sm" style="margin-left:auto" data-xls="outflow">엑셀</button></div>' +
+    '<div class="tbl-wrap"><table><thead><tr><th>일시</th><th data-opt>은행</th><th>내용</th>' +
+    '<th class="num">금액</th><th>비고</th><th></th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="6" class="empty">아직 수신된 출금 문자가 없습니다.</td></tr>') +
+    '</tbody></table></div></div>';
+
+  wireOutflowNotes();
+}
+
+/** 출금 비고는 칸에서 바로 고치고 손을 떼면 저장한다(만기도래 비고와 같은 방식) */
+function wireOutflowNotes() {
+  document.querySelectorAll('#s-outflow [data-outflownote]').forEach(function (inp) {
+    var 원값 = inp.value;
+    inp.addEventListener('blur', function () {
+      if (inp.value === 원값) return;
+      원값 = inp.value;
+      api('saveOutflowNote', { id: inp.dataset.outflownote, 비고: inp.value })
+        .then(function () { toast('저장했습니다.'); })
+        .catch(function (e) { toast(e.message, true); });
+    });
+  });
+}
+
+/* ═══════════════════════════════════════════════
+   화면: 부가세신고관리
+   ═══════════════════════════════════════════════ */
+
+function vatFilingOf(계약id, 연, 기) {
+  return (S.db.부가세신고 || []).filter(function (x) {
+    return x.계약id === 계약id && Number(x.년) === 연 && Number(x.기) === 기;
+  })[0];
+}
+
+function renderVatManage() {
+  if (!S.vatManageYear) S.vatManageYear = today.getFullYear();
+  var 연 = S.vatManageYear;
+  var act = activeContracts();
+
+  var body = act.map(function (c) {
+    var 비과세 = !vatOf(c);
+    var cells = [1, 2].map(function (기) {
+      if (비과세) return '<td class="mon"><span class="badge b-gray">비과세</span></td>';
+      var rec = vatFilingOf(c.id, 연, 기);
+      var 완료 = rec && rec.완료 === 'Y';
+      return '<td class="mon"><span class="mk ' + (완료 ? 'o' : 'x') +
+        '" style="cursor:pointer" data-vf="' + esc(c.id) + '|' + 연 + '|' + 기 + '">' +
+        (완료 ? 'O' : 'X') + '</span>' +
+        (완료 && rec.완료일 ? '<span class="cell-amt">' + shortD(rec.완료일) + '</span>' : '') + '</td>';
+    });
+    return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
+      '<td class="sub">' + esc(c.사업자번호 || '') + '</td>' + cells.join('') + '</tr>';
+  }).join('');
+
+  var 연옵션 = yearOptions().map(function (y) {
+    return '<option value="' + y + '"' + (y === 연 ? ' selected' : '') + '>' + y + '년</option>';
+  }).join('');
+
+  $('#s-vatmanage').innerHTML =
+    '<h1>부가세신고관리</h1>' +
+    '<p class="lead">1기(1~6월)·2기(7~12월) 확정신고를 했는지 표시해 두는 곳입니다. 칸을 누르면 완료/미신고가 바뀝니다. ' +
+    '비과세 업체는 낼 부가세가 없어 «비과세»로만 표시됩니다.</p>' +
+    '<div class="card"><div class="filters">' +
+      branchSelect('vmBranch', '전체 호점') +
+      '<select id="vmYearSel" class="mini-sel" style="width:88px">' + 연옵션 + '</select>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn sm" data-xls="vatmanage">엑셀</button>' +
+    '</div><div class="tbl-wrap"><table class="pay-tbl"><thead><tr>' +
+    '<th>호실 / 업체명</th><th data-opt>사업자번호</th><th class="mon">1기</th><th class="mon">2기</th>' +
+    '</tr></thead><tbody>' +
+    (body || '<tr><td colspan="4" class="empty">입주중인 계약이 없습니다.</td></tr>') +
+    '</tbody></table></div>' +
+    '<div class="legend-row"><span><i class="mk o" style="width:18px;height:18px;font-size:10px">O</i> 신고완료</span>' +
+    '<span><i class="mk x" style="width:18px;height:18px;font-size:10px">X</i> 미신고</span>' +
+    '<span><span class="badge b-gray">비과세</span> 부가세 대상 아님</span></div></div>';
+
+  wireBranchSelect('vmBranch');
+  $('#vmYearSel').addEventListener('change', function () {
+    S.vatManageYear = Number(this.value);
+    renderVatManage();
+    fitTables($('#s-vatmanage'));
+  });
 }
 
 /* ═══════════════════════════════════════════════
@@ -727,7 +866,9 @@ function renderPower() {
                  : !시작있 ? 시작이름 + ' 검침 필요'
                  : '입주 전' + (시작일 ? ' (' + 시작일 + ' 시작)' : '');
         return '<td class="num sub">—</td><td class="num sub">—</td>' +
-          '<td class="sub mini">' + 안내 + '</td>';
+          '<td class="sub mini">' + 안내 +
+          ' <button class="btn sm" data-pwmanual="' + esc(c.id) + '|' + 연 + '|' + q +
+          '" style="padding:0 7px;height:22px;font-size:11px;margin-left:4px">수기입력</button></td>';
       }
       var 자동상태 = x.상태 === '완료' && Number(x.입금액) !== Number(x.청구액) ? '불일치' : x.상태;
       var st = 자동상태 === '완료' ? 'b-ok' : 자동상태 === '부분' ? 'b-warn' : 자동상태 === '불일치' ? 'b-blue' : 'b-err';
@@ -1187,12 +1328,14 @@ function renderSetting() {
 
 var TITLES = {
   home: '홈', contract: '계약현황', expire: '만기도래', rent: '월세 체크',
-  deposit: '입금 관리', power: '냉난방기 정산', vat: '부가세 신고',
+  deposit: '입금 관리', outflow: '출금 관리', power: '냉난방기 정산',
+  vat: '부가세 신고', vatmanage: '부가세신고관리',
   store: '매장관리', out: '퇴실관리', cust: '고객·공지', setting: '설정'
 };
 var RENDER = {
   home: renderHome, contract: renderContract, expire: renderExpire, rent: renderRent,
-  deposit: renderDeposit, power: renderPower, vat: renderVat,
+  deposit: renderDeposit, outflow: renderOutflow, power: renderPower,
+  vat: renderVat, vatmanage: renderVatManage,
   store: renderStore, out: renderOut, cust: renderCust, setting: renderSetting
 };
 
@@ -2005,6 +2148,26 @@ $('#content').addEventListener('click', function (e) {
       .catch(function (e2) { toast(e2.message, true); });
   }
 
+  var dof = t.closest('[data-deloutflow]');
+  if (dof) {
+    if (!confirm('이 출금 내역을 목록에서 지웁니다. 진행할까요?')) return;
+    return api('deleteOutflow', { ids: [dof.dataset.deloutflow] })
+      .then(function () { toast('지웠습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+
+  var vf = t.closest('[data-vf]');
+  if (vf) {
+    var vfp = vf.dataset.vf.split('|');
+    var 완료지금 = vf.classList.contains('o');
+    return api('saveVatFiling', { 계약id: vfp[0], 년: Number(vfp[1]), 기: Number(vfp[2]), 완료: !완료지금 })
+      .then(function () { toast(완료지금 ? '미신고로 되돌렸습니다.' : '신고완료로 표시했습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); });
+  }
+
+  var pwm = t.closest('[data-pwmanual]');
+  if (pwm) return powerQuarterManualModal(pwm.dataset.pwmanual);
+
   var so = t.closest('[data-sendorder]');
   if (so) {
     var o = (S.db.오더 || []).filter(function (x) { return x.id === so.dataset.sendorder; })[0];
@@ -2111,6 +2274,37 @@ function powerQuarterModal(qid) {
     if (this.value === '완료') $('#pqAmt').value = Number(x.청구액) || 0;
     else if (this.value === '미납') $('#pqAmt').value = 0;
   });
+}
+
+/**
+ * 계약기간 밖이라 자동계산이 안 되는 분기를, 사용량·청구액을 직접 넣어 만든다.
+ * data-pwmanual="계약id|년|분기" 에서 바로 연다.
+ */
+function powerQuarterManualModal(key) {
+  var parts = key.split('|'), 계약id = parts[0], 연 = Number(parts[1]), 분기 = Number(parts[2]);
+  var c = (S.db.계약 || []).filter(function (r) { return r.id === 계약id; })[0] || {};
+  var 단가 = Number((S.db.설정 || {}).전기단가 || 200);
+
+  openModal(연 + '년 ' + 분기 + '분기 전기료 수기입력 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
+    '<p class="mini" style="margin-bottom:14px">계약기간 밖이라 검침값으로는 자동 계산이 안 되는 분기입니다. ' +
+    '사용량과 청구액을 직접 넣어 주세요.</p>' +
+    '<div class="fgrid">' +
+    '<label class="fld"><span>사용량 (KW)</span><input type="number" step="0.1" id="pmUsage" value="0"></label>' +
+    '<label class="fld"><span>청구액</span><input type="number" id="pmAmt" value="0"></label>' +
+    '</div><p class="mini" style="margin-top:10px">단가 ' + won(단가) + '원/KW 기준이면 사용량 × 단가를 넣으시면 됩니다.</p>',
+    [{ label: '취소', on: closeModal },
+     { label: '저장', pri: true, on: function () {
+        api('saveElectricQuarterManual', {
+          계약id: 계약id, 년: 연, 분기: 분기,
+          사용량: $('#pmUsage').value, 청구액: $('#pmAmt').value
+        }).then(function () { closeModal(); toast('저장했습니다.'); loadAll(true); })
+          .catch(function (e) { toast(e.message, true); });
+     } }]);
+
+  var 채우기 = function () {
+    $('#pmAmt').value = Math.round((Number($('#pmUsage').value) || 0) * 단가);
+  };
+  $('#pmUsage').addEventListener('input', 채우기);
 }
 
 /**

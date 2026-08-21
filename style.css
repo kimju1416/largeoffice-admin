@@ -69,6 +69,10 @@ svg{stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-l
 /* ── 공통 ────────────────────────────── */
 .content{flex:1;overflow:auto;padding:20px;-webkit-overflow-scrolling:touch}
 .screen{display:none;max-width:1320px}
+/* 월별 그리드가 있는 화면(월세체크·냉난방기·부가세신고관리)은 1320px에 갇히면
+   12개월+앞뒤 열이 잘려 가로 스크롤 없이는 한눈에 안 들어온다.
+   화면 폭이 넉넉할 때만 풀어 준다 — 좁은 창에서는 어차피 스크롤이 나을 때가 많다. */
+.screen.wide-screen{max-width:none}
 .screen.on{display:block;animation:fade .18s ease}
 @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 h1{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-bottom:6px}
@@ -193,6 +197,10 @@ input:focus,select:focus{border-color:var(--point);box-shadow:0 0 0 3px color-mi
 .pay-tbl tr:hover td:first-child{background:var(--bg)}
 .pay-tbl td.mon{text-align:center;padding:7px 4px;min-width:52px}
 .pay-tbl th.mon{text-align:center;padding:10px 4px}
+/* 검침값 입력칸 — width를 안 정해 두면 number input이 브라우저 기본 폭(150px+)까지
+   늘어나 칸이 min-width(52px)보다 훨씬 커진다. 그게 12개월이 한눈에 안 들어오던
+   진짜 원인이었다 — 화면 폭이 아니라 이 입력칸이 표를 억지로 넓히고 있었다. */
+.pw-read{width:72px;text-align:center;padding:0 3px}
 .pay-tbl th.cur{color:var(--point)}
 .mk{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;
   font-size:12px;font-weight:700;cursor:pointer}

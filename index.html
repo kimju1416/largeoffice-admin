@@ -14,7 +14,7 @@
 <!-- ?v= 는 판 번호. 고칠 때마다 올린다 —
      이게 없으면 폰이 예전에 받아 둔 파일을 계속 쓰는 바람에
      고친 화면이 안 보인다(새로고침을 해도 그렇다). -->
-<link rel="stylesheet" href="style.css?v=20260818c">
+<link rel="stylesheet" href="style.css?v=20260822a">
 </head>
 <body>
 
@@ -56,8 +56,10 @@
       <div class="nav-label">수납</div>
       <a data-s="rent"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="M8 14h2M14 14h2M8 18h2"/></svg>월세 체크<span class="cnt" id="cntRent"></span></a>
       <a data-s="deposit"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>입금 관리<span class="cnt" id="cntDeposit"></span></a>
+      <a data-s="outflow"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M14 15h4"/></svg>출금 관리</a>
       <a data-s="power"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>냉난방기 정산</a>
       <a data-s="vat"><svg viewBox="0 0 24 24"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>부가세 신고</a>
+      <a data-s="vatmanage"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>부가세신고관리</a>
 
       <div class="nav-label">운영</div>
       <a data-s="store"><svg viewBox="0 0 24 24"><path d="M4 7h16l-1 4a3 3 0 0 1-3 2H8a3 3 0 0 1-3-2z"/><path d="M6 13v7h12v-7"/><path d="M8 4h8"/></svg>매장관리<span class="cnt" id="cntStore"></span></a>
@@ -92,10 +94,12 @@
       <section class="screen on" id="s-home"></section>
       <section class="screen" id="s-contract"></section>
       <section class="screen" id="s-expire"></section>
-      <section class="screen" id="s-rent"></section>
+      <section class="screen wide-screen" id="s-rent"></section>
       <section class="screen" id="s-deposit"></section>
-      <section class="screen" id="s-power"></section>
+      <section class="screen" id="s-outflow"></section>
+      <section class="screen wide-screen" id="s-power"></section>
       <section class="screen" id="s-vat"></section>
+      <section class="screen wide-screen" id="s-vatmanage"></section>
       <section class="screen" id="s-store"></section>
       <section class="screen" id="s-out"></section>
       <section class="screen" id="s-cust"></section>
@@ -124,7 +128,7 @@
 
 <div id="toast"></div>
 
-<script src="config.js?v=20260818c"></script>
-<script src="app.js?v=20260818c"></script>
+<script src="config.js?v=20260822a"></script>
+<script src="app.js?v=20260822a"></script>
 </body>
 </html>
