@@ -157,6 +157,13 @@ input:focus,select:focus{border-color:var(--point);box-shadow:0 0 0 3px color-mi
 .bar i{display:block;height:100%}
 .rowlink{cursor:pointer}
 .rowlink:hover td{background:var(--bg)}
+
+/* 계약현황 호실 순서 드래그 */
+.drag-handle{display:inline-block;width:16px;margin-right:6px;color:var(--faint);
+  cursor:grab;font-size:14px;letter-spacing:-2px;vertical-align:middle}
+.drag-handle:active{cursor:grabbing}
+tr[draggable="true"].dragging{opacity:.4}
+tr[draggable="true"]:not(.dragging):hover{background:var(--bg)}
 .mini-sel,.mini-inp{width:112px;height:32px;font-size:12.5px}
 .mini-inp{width:130px}
 

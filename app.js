@@ -388,10 +388,17 @@ function renderContract() {
   if (S.branch === 'all' && branches().length > 1) return renderContractOverview();
 
   var rs = rooms();
+  var 관리자 = S.me && S.me.권한 === '관리자';
+  // 드래그는 관리자만 — 매니저는 서버에서도 막히니 손잡이 자체를 안 보여준다
+  var 손잡이 = 관리자
+    ? '<span class="drag-handle" title="눌러서 끌면 순서를 바꿀 수 있습니다">⠿</span>' : '';
+
   var body = rs.map(function (r) {
     var c = contractOfRoom(r.id);
+    var 앞칸 = '<td>' + 손잡이 + '<b>' + esc(roomPrefix(r) + r.호실명) + '</b></td>';
     if (!c) {
-      return '<tr><td><b>' + esc(roomPrefix(r) + r.호실명) + '</b></td>' +
+      return '<tr' + (관리자 ? ' draggable="true"' : '') + ' data-roomrow="' + esc(r.id) + '">' +
+        앞칸 +
         '<td colspan="8" class="sub" style="text-align:center">— 공실 —</td>' +
         '<td><span class="badge b-gray">공실</span></td>' +
         '<td><button class="btn sm" data-newc="' + esc(r.id) + '">입주 등록</button></td></tr>';
@@ -401,8 +408,8 @@ function renderContract() {
     var st = (rent && rent.상태 !== '완료') ? ST_BADGE[rent.상태]
            : (d !== null && d <= 60 && d >= 0) ? ['b-warn', '만기임박']
            : ['b-ok', '입주중'];
-    return '<tr>' +
-      '<td><b>' + esc(roomPrefix(r) + r.호실명) + '</b></td>' +
+    return '<tr' + (관리자 ? ' draggable="true"' : '') + ' data-roomrow="' + esc(r.id) + '">' +
+      앞칸 +
       '<td>' + esc(c.업체명) + '</td>' +
       '<td>' + esc(c.계약자명) + '</td>' +
       '<td class="sub">' + esc(c.연락처) + '</td>' +
@@ -419,7 +426,8 @@ function renderContract() {
 
   $('#s-contract').innerHTML =
     '<h1>계약현황 및 정보</h1>' +
-    '<p class="lead">호실별 계약 정보입니다. 상세에서 퇴실 체크를 하면 모든 정보가 퇴실관리로 넘어갑니다.</p>' +
+    '<p class="lead">호실별 계약 정보입니다. 상세에서 퇴실 체크를 하면 모든 정보가 퇴실관리로 넘어갑니다.' +
+    (관리자 ? ' <b>⠿</b> 손잡이를 끌면 호실 순서를 바꿀 수 있습니다(검색 중에는 못 바꿉니다).' : '') + '</p>' +
     '<div class="card"><div class="filters">' +
       branchSelect('ctBranch', '전체 호점') +
       '<label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' +
@@ -445,6 +453,52 @@ function renderContract() {
     [].forEach.call($('#ctBody').rows, function (tr) {
       tr.style.display = !v || tr.textContent.indexOf(v) >= 0 ? '' : 'none';
     });
+  });
+
+  if (관리자) wireRoomDrag();
+}
+
+/**
+ * 호실 줄을 끌어다 놓으면 순서를 바꾼다(HTML5 드래그 — 별도 라이브러리 없이).
+ *
+ * 검색 중일 때는 막는다 — 숨겨진 줄 사이로 끌어다 놓으면 어디에 놓이는 건지
+ * 눈에 안 보여 순서가 뒤죽박죽될 수 있다.
+ */
+function wireRoomDrag() {
+  var tbody = $('#ctBody');
+  if (!tbody) return;
+  var 끄는중 = null;
+
+  tbody.addEventListener('dragstart', function (e) {
+    var tr = e.target.closest('tr[data-roomrow]');
+    if (!tr) return;
+    var q = $('#ctQ');
+    if (q && q.value.trim()) { e.preventDefault(); toast('검색 중에는 순서를 바꿀 수 없습니다. 검색어를 지워 주세요.', true); return; }
+    끄는중 = tr;
+    tr.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+  });
+
+  tbody.addEventListener('dragover', function (e) {
+    if (!끄는중) return;
+    e.preventDefault();
+    var 대상 = e.target.closest('tr[data-roomrow]');
+    if (!대상 || 대상 === 끄는중) return;
+    var 박스 = 대상.getBoundingClientRect();
+    var 위쪽 = (e.clientY - 박스.top) < 박스.height / 2;
+    tbody.insertBefore(끄는중, 위쪽 ? 대상 : 대상.nextSibling);
+  });
+
+  tbody.addEventListener('drop', function (e) { e.preventDefault(); });
+
+  tbody.addEventListener('dragend', function () {
+    if (!끄는중) return;
+    끄는중.classList.remove('dragging');
+    끄는중 = null;
+    var ids = [].map.call(tbody.querySelectorAll('tr[data-roomrow]'), function (tr) { return tr.dataset.roomrow; });
+    api('reorderRooms', { ids: ids })
+      .then(function () { toast('순서를 저장했습니다.'); loadAll(true); })
+      .catch(function (e2) { toast(e2.message, true); loadAll(true); });
   });
 }
 
@@ -617,7 +671,14 @@ function renderDeposit() {
         (c ? '<span class="sub">' + esc(ctxOf(c).호점 + ' ' + ctxOf(c).호실 + ' ' + (c.업체명 || '')) + '</span>' +
              '<span class="ar">→</span><span><b>' + esc(d.매칭항목 || '') + '</b></span>' : '') + '</div>';
 
-    return '<div class="sms">' +
+    // 검색은 카드에 찍힌 글자 전부가 아니라, 실제로 뜻이 있는 값만 모아서 대상으로 삼는다
+    // (버튼 라벨·안내문 같은 UI 텍스트가 섞이면 엉뚱하게 걸리거나, 반대로 «가온테크»처럼
+    // 원문엔 없고 매칭된 계약에만 있는 이름은 못 찾는다). 금액은 콤마를 떼고 넣어
+    // "450000"으로 검색해도 "450,000원" 카드가 걸리게 한다.
+    var 검색대상 = [d.입금자명, d.은행, String(d.금액 || ''), c && c.업체명, c && ctxOf(c).호실,
+      c && ctxOf(c).호점, d.매칭항목].filter(Boolean).join(' ');
+
+    return '<div class="sms" data-search="' + esc(검색대상.toLowerCase()) + '">' +
       '<span class="st ' + ic + '"><svg viewBox="0 0 24 24">' + icon + '</svg></span>' +
       '<div class="bd"><div class="amt">' + won(d.금액) + '원 <span class="tm">' +
       esc(shortTime(d.수신일시)) + (d.은행 ? ' · ' + esc(d.은행) : '') + '</span></div>' +
@@ -676,9 +737,12 @@ function renderDeposit() {
 
   var dq = $('#depQ');
   if (dq) dq.addEventListener('input', function () {
-    var v = dq.value.trim();
+    // 콤마를 떼고 소문자로 맞춰서 비교한다 — "450,000"이든 "450000"이든,
+    // 은행 이름을 영문으로 치든 다 걸리게.
+    var v = dq.value.trim().replace(/,/g, '').toLowerCase();
     [].forEach.call(document.querySelectorAll('#s-deposit .sms'), function (el) {
-      el.style.display = !v || el.textContent.indexOf(v) >= 0 ? '' : 'none';
+      var 대상 = (el.dataset.search || '').replace(/,/g, '');
+      el.style.display = !v || 대상.indexOf(v) >= 0 ? '' : 'none';
     });
   });
 }
@@ -746,30 +810,39 @@ function wireOutflowNotes() {
    화면: 부가세신고관리
    ═══════════════════════════════════════════════ */
 
-function vatFilingOf(계약id, 연, 기) {
+function vatFilingOf(계약id, ym) {
   return (S.db.부가세신고 || []).filter(function (x) {
-    return x.계약id === 계약id && Number(x.년) === 연 && Number(x.기) === 기;
+    return x.계약id === 계약id && x.년월 === ym;
   })[0];
 }
 
+/** 월세체크와 같은 틀 — 연도 고르고 1~12월을 한 화면에, 칸을 누르면 입력창이 열린다 */
 function renderVatManage() {
   if (!S.vatManageYear) S.vatManageYear = today.getFullYear();
   var 연 = S.vatManageYear;
   var act = activeContracts();
+  var months = [];
+  for (var m = 1; m <= 12; m++) months.push(연 + '-' + pad2(m));
+
+  var head = '<th>호실 / 업체명</th><th data-opt>계약자</th><th data-opt>연락처</th>' +
+    months.map(function (ym) {
+      return '<th class="mon' + (ym === YM ? ' cur' : '') + '">' + Number(ym.slice(5, 7)) + '월</th>';
+    }).join('');
 
   var body = act.map(function (c) {
     var 비과세 = !vatOf(c);
-    var cells = [1, 2].map(function (기) {
+    var cells = months.map(function (ym) {
       if (비과세) return '<td class="mon"><span class="badge b-gray">비과세</span></td>';
-      var rec = vatFilingOf(c.id, 연, 기);
+      var rec = vatFilingOf(c.id, ym);
       var 완료 = rec && rec.완료 === 'Y';
       return '<td class="mon"><span class="mk ' + (완료 ? 'o' : 'x') +
-        '" style="cursor:pointer" data-vf="' + esc(c.id) + '|' + 연 + '|' + 기 + '">' +
+        '" style="cursor:pointer" data-vf="' + esc(c.id) + '|' + ym + '">' +
         (완료 ? 'O' : 'X') + '</span>' +
         (완료 && rec.완료일 ? '<span class="cell-amt">' + shortD(rec.완료일) + '</span>' : '') + '</td>';
-    });
+    }).join('');
     return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
-      '<td class="sub">' + esc(c.사업자번호 || '') + '</td>' + cells.join('') + '</tr>';
+      '<td class="sub">' + esc(c.계약자명 || '') + '</td>' +
+      '<td class="sub">' + esc(c.연락처 || '') + '</td>' + cells + '</tr>';
   }).join('');
 
   var 연옵션 = yearOptions().map(function (y) {
@@ -778,20 +851,18 @@ function renderVatManage() {
 
   $('#s-vatmanage').innerHTML =
     '<h1>부가세신고관리</h1>' +
-    '<p class="lead">1기(1~6월)·2기(7~12월) 확정신고를 했는지 표시해 두는 곳입니다. 칸을 누르면 완료/미신고가 바뀝니다. ' +
+    '<p class="lead">달마다 세금계산서·증빙을 정리했는지 표시해 두는 곳입니다. 칸을 누르면 완료 여부·날짜·메모를 적을 수 있습니다. ' +
     '비과세 업체는 낼 부가세가 없어 «비과세»로만 표시됩니다.</p>' +
     '<div class="card"><div class="filters">' +
       branchSelect('vmBranch', '전체 호점') +
       '<select id="vmYearSel" class="mini-sel" style="width:88px">' + 연옵션 + '</select>' +
       '<div class="spacer"></div>' +
       '<button class="btn sm" data-xls="vatmanage">엑셀</button>' +
-    '</div><div class="tbl-wrap"><table class="pay-tbl"><thead><tr>' +
-    '<th>호실 / 업체명</th><th data-opt>사업자번호</th><th class="mon">1기</th><th class="mon">2기</th>' +
-    '</tr></thead><tbody>' +
-    (body || '<tr><td colspan="4" class="empty">입주중인 계약이 없습니다.</td></tr>') +
+    '</div><div class="tbl-wrap"><table class="pay-tbl wide"><thead><tr>' + head + '</tr></thead>' +
+    '<tbody>' + (body || '<tr><td colspan="' + (months.length + 3) + '" class="empty">입주중인 계약이 없습니다.</td></tr>') +
     '</tbody></table></div>' +
-    '<div class="legend-row"><span><i class="mk o" style="width:18px;height:18px;font-size:10px">O</i> 신고완료</span>' +
-    '<span><i class="mk x" style="width:18px;height:18px;font-size:10px">X</i> 미신고</span>' +
+    '<div class="legend-row"><span><i class="mk o" style="width:18px;height:18px;font-size:10px">O</i> 완료</span>' +
+    '<span><i class="mk x" style="width:18px;height:18px;font-size:10px">X</i> 미완료</span>' +
     '<span><span class="badge b-gray">비과세</span> 부가세 대상 아님</span></div></div>';
 
   wireBranchSelect('vmBranch');
@@ -800,6 +871,34 @@ function renderVatManage() {
     renderVatManage();
     fitTables($('#s-vatmanage'));
   });
+}
+
+/** 부가세신고관리 칸을 누르면 여는 입력창 — 완료 여부·날짜·메모를 한 번에 저장한다 */
+function vatFilingModal(계약id, ym) {
+  var c = (S.db.계약 || []).filter(function (x) { return x.id === 계약id; })[0] || {};
+  var rec = vatFilingOf(계약id, ym) || {};
+  var 완료 = rec.완료 === 'Y';
+
+  openModal(ym + ' 부가세 확인 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
+    '<div class="fgrid">' +
+    '<label class="fld"><span>상태</span><select id="vfDone">' +
+    '<option value="0"' + (완료 ? '' : ' selected') + '>미완료</option>' +
+    '<option value="1"' + (완료 ? ' selected' : '') + '>완료</option>' +
+    '</select></label>' +
+    '<label class="fld"><span>완료일</span><input type="date" id="vfDate" value="' +
+    (fmtD(rec.완료일) || fmtD(today)) + '"></label>' +
+    '<label class="fld full"><span>메모</span><input type="text" id="vfNote" value="' +
+    esc(rec.비고 || '') + '" placeholder="세무사 접수, 증빙 첨부 등"></label>' +
+    '</div>',
+    [{ label: '취소', on: closeModal },
+     { label: '저장', pri: true, on: function () {
+        var 체크 = $('#vfDone').value === '1';
+        api('saveVatFiling', {
+          계약id: 계약id, 년월: ym, 완료: 체크,
+          완료일: $('#vfDate').value, 비고: $('#vfNote').value
+        }).then(function () { closeModal(); toast('저장했습니다.'); loadAll(true); })
+          .catch(function (e) { toast(e.message, true); });
+     } }]);
 }
 
 /* ═══════════════════════════════════════════════
@@ -2159,10 +2258,7 @@ $('#content').addEventListener('click', function (e) {
   var vf = t.closest('[data-vf]');
   if (vf) {
     var vfp = vf.dataset.vf.split('|');
-    var 완료지금 = vf.classList.contains('o');
-    return api('saveVatFiling', { 계약id: vfp[0], 년: Number(vfp[1]), 기: Number(vfp[2]), 완료: !완료지금 })
-      .then(function () { toast(완료지금 ? '미신고로 되돌렸습니다.' : '신고완료로 표시했습니다.'); loadAll(true); })
-      .catch(function (e2) { toast(e2.message, true); });
+    return vatFilingModal(vfp[0], vfp[1]);
   }
 
   var pwm = t.closest('[data-pwmanual]');
