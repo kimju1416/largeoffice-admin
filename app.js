@@ -2113,18 +2113,20 @@ function rentModal(rentId) {
 
   openModal(r.년월 + ' 월세 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
     '<div class="fgrid">' +
-    '<label class="fld"><span>청구액</span><input type="text" value="' + won(r.청구액) + '" disabled></label>' +
+    '<label class="fld"><span>청구액</span><input type="number" id="rtChg" value="' + (Number(r.청구액) || 0) + '"></label>' +
     '<label class="fld"><span>입금액</span><input type="number" id="rtAmt" value="' + (Number(r.입금액) || 0) + '"></label>' +
     '<label class="fld"><span>입금일</span><input type="date" id="rtDate" value="' + (fmtD(r.입금일) || fmtD(today)) + '"></label>' +
     '<label class="fld"><span>상태</span><select id="rtStatus">' + 상태옵션 + '</select></label>' +
     '<label class="fld full"><span>비고</span><input type="text" id="rtMemo" value="' + esc(r.비고 || '') + '"></label>' +
     '</div><p class="mini" style="margin-top:12px">보통은 입금액만 넣으면 됩니다 — 같으면 납부완료, 적으면 부분납부, 0이면 미납으로 자동 계산됩니다. ' +
+    '청구액은 계약을 고치면 앞으로의 달은 자동으로 따라가지만, 이미 지난 달·입금된 달은 안전을 위해 자동으로 안 바뀝니다 — 필요하면 여기서 직접 고치세요. ' +
     '상태를 직접 고르면 그 값을 그대로 씁니다.</p>',
     [{ label: '취소', on: closeModal },
      { label: '저장', pri: true, on: function () {
         var 선택 = $('#rtStatus').value;
         api('setRent', {
-          id: rentId, 입금액: $('#rtAmt').value, 입금일: $('#rtDate').value, 비고: $('#rtMemo').value,
+          id: rentId, 청구액: $('#rtChg').value, 입금액: $('#rtAmt').value,
+          입금일: $('#rtDate').value, 비고: $('#rtMemo').value,
           상태: 선택 === '불일치' ? '완료' : 선택
         }).then(function () {
           closeModal(); toast('저장했습니다.'); loadAll(true);
@@ -2134,7 +2136,7 @@ function rentModal(rentId) {
   // 상태를 «납부완료·미납»으로 직접 고르면 입금액도 그에 맞게 같이 채운다.
   // 안 그러면 상태만 완료로 바꾸고 입금액은 0인 채로 저장돼 버릴 수 있다.
   $('#rtStatus').addEventListener('change', function () {
-    if (this.value === '완료') $('#rtAmt').value = Number(r.청구액) || 0;
+    if (this.value === '완료') $('#rtAmt').value = Number($('#rtChg').value) || 0;
     else if (this.value === '미납') $('#rtAmt').value = 0;
   });
 }
