@@ -11,3 +11,7 @@
   Cache-Control: public, max-age=0, must-revalidate
 /config.js
   Cache-Control: public, max-age=0, must-revalidate
+
+# 판 확인용 — 이것만은 절대 캐시하면 안 된다. 캐시되면 새 판이 나온 걸 영영 모른다.
+/version.json
+  Cache-Control: no-store, max-age=0

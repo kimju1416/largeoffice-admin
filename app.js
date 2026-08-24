@@ -5,6 +5,50 @@
 
 var S = { token: null, me: null, db: null, branch: 'all', screen: 'home', rentYear: null };
 
+/* ── 판 확인 ───────────────────────────────────
+   이 앱은 홈 화면에 추가하면 «앱»으로 뜬다(manifest display: standalone).
+   그러면 한 번 연 화면이 계속 살아 있어, 새로고침 단추로 «자료»를 다시 받아도
+   **코드는 처음 열었을 때 것 그대로**다. 고친 화면이 배포돼도 폰에는 오지 않는다.
+   그래서 앱이 스스로 판을 확인하고, 새 판이 나왔으면 다시 불러오게 한다.       */
+
+var APP_VER = '20260824c';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
+var _verChecking = false;
+
+/** 새 판이 나왔는지 확인하고, 나왔으면 다시 불러온다. 조용히 실패한다(오프라인 등). */
+function checkVersion(알림) {
+  if (_verChecking) return Promise.resolve();
+  _verChecking = true;
+  return fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (j) {
+      if (!j || !j.v || j.v === APP_VER) return;
+
+      // 다시 불러왔는데도 판이 그대로면(캐시가 끝내 안 비워지거나 판 번호를 잘못 올린 경우)
+      // 무한히 새로고침하게 된다. 같은 판으로는 한 번만 시도한다.
+      var 표 = 'lo_reloaded_' + j.v;
+      try {
+        if (sessionStorage.getItem(표)) {
+          console.warn('새 판 ' + j.v + '을 받지 못했습니다(현재 ' + APP_VER + '). 다시 시도하지 않습니다.');
+          return;
+        }
+        sessionStorage.setItem(표, '1');
+      } catch (e) {}
+
+      if (알림) toast('새 판이 나왔습니다. 다시 불러옵니다…');
+      // index.html까지 확실히 새로 받도록 주소에 표를 붙인다
+      setTimeout(function () {
+        location.replace(location.pathname + '?r=' + Date.now() + location.hash);
+      }, 알림 ? 900 : 0);
+    })
+    .catch(function () {})
+    .finally(function () { _verChecking = false; });
+}
+
+// 앱을 다시 앞으로 가져올 때마다 확인한다 — 폰에서 앱을 껐다 켜는 것과 같은 효과
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden && S.token) checkVersion(true);
+});
+
 /* ── API ─────────────────────────────────────── */
 
 /** GAS 호출. text/plain으로 보내 프리플라이트를 피하고, 302를 따라간다. */
@@ -1550,7 +1594,8 @@ window.addEventListener('resize', function () {
 
 function paintChrome() {
   $('#meName').textContent = S.me.이름;
-  $('#meRole').textContent = S.me.권한 + (S.me.담당호점id ? ' · ' + branchName(S.me.담당호점id) : ' · 전체');
+  $('#meRole').textContent = S.me.권한 + (S.me.담당호점id ? ' · ' + branchName(S.me.담당호점id) : ' · 전체') +
+    ' · 판 ' + APP_VER;   // 화면 사진만 봐도 어느 판을 쓰고 있는지 알 수 있게
   $('#topDate').textContent = today.getFullYear() + '년 ' + (today.getMonth() + 1) + '월 ' +
     today.getDate() + '일 (' + '일월화수목금토'[today.getDay()] + ')';
 
@@ -2245,6 +2290,7 @@ $('#tabbar').addEventListener('click', function (e) {
 });
 $('#moreTab').addEventListener('click', openSide);
 $('#reloadBtn').addEventListener('click', function () {
+  checkVersion(true);                 // 새 판이 나왔으면 여기서 다시 불러온다
   loadAll().then(function () { toast('새로 불러왔습니다.'); });
 });
 $('#logoutBtn').addEventListener('click', function () { if (confirm('로그아웃할까요?')) logout(); });
