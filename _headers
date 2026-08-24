@@ -1,0 +1,13 @@
+# 화면 파일은 «캐시하되 매번 확인»으로 둔다.
+# 판 번호(?v=)를 올리는 것을 잊어도 폰이 옛 파일을 붙들고 있지 않게 하는 안전장치다.
+# 안 바뀌었으면 304로 끝나 데이터도 거의 안 쓴다.
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+/r.html
+  Cache-Control: public, max-age=0, must-revalidate
+/app.js
+  Cache-Control: public, max-age=0, must-revalidate
+/style.css
+  Cache-Control: public, max-age=0, must-revalidate
+/config.js
+  Cache-Control: public, max-age=0, must-revalidate
