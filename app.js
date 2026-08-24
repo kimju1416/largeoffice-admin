@@ -56,6 +56,13 @@ var esc = function (s) {
 };
 var pad2 = function (n) { return ('0' + n).slice(-2); };
 var ymOf = function (d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1); };
+/** '2026-03-01'·Date 무엇이 와도 'YYYY-MM'만 떼어 낸다 (없으면 빈 문자열) */
+var ymStr = function (v) {
+  if (!v) return '';
+  if (v instanceof Date) return isNaN(v.getTime()) ? '' : ymOf(v);
+  var m = String(v).match(/^(\d{4})-(\d{2})/);
+  return m ? m[1] + '-' + m[2] : '';
+};
 var today = new Date();
 var YM = ymOf(today);
 
@@ -571,21 +578,35 @@ function renderRent() {
 
   var body = act.map(function (c) {
     var t = ctxOf(c), 청구 = chargeOf(c);
+    // 누르는 자리는 «칸 전체»다. 예전에는 26px 마커에만 data-rent를 걸어 두어
+    // 52×58 칸의 3분의 1만 살아 있었다 — 금액 숫자를 눌러도 아무 일이 없었고,
+    // 대표님 눈에는 «어떤 칸은 되고 어떤 칸은 안 된다»로 보였다.
     var cells = months.map(function (ym) {
       var r = rentOf(c.id, ym);
-      if (!r) return '<td class="mon"><span class="mk n">·</span></td>';
+      if (!r) {
+        // 행이 없는 달. 계약 기간 안이면 눌러서 만들 수 있게 «＋»로 두고,
+        // 기간 밖이면 애초에 만들 것이 없으므로 «·» 그대로 둔다.
+        var 기간안 = ymStr(c.시작일) && ym >= ymStr(c.시작일) && ym <= ymStr(c.종료일);
+        return 기간안
+          ? '<td class="mon can" data-mkrent="' + esc(c.id) + '" title="' + ym +
+            ' 월세 항목이 없습니다 — 누르면 만듭니다"><span class="mk add">＋</span></td>'
+          : '<td class="mon"><span class="mk n">·</span></td>';
+      }
       var 입금 = Number(r.입금액) || 0, 액 = Number(r.청구액) || 0;
 
       // 렌트프리로 청구액이 0인 달 — 받을 돈이 없으니 «납부완료»로 보이면 안 된다
       if (!액) {
-        return '<td class="mon"><span class="mk free" data-rent="' + esc(r.id) + '">무상</span></td>';
+        return '<td class="mon can" data-rent="' + esc(r.id) + '">' +
+          '<span class="mk free">무상</span>' +
+          (입금 > 0 ? '<span class="cell-amt bad">' + won(입금) + '</span>' : '') + '</td>';
       }
 
       var k = r.상태 === '완료' ? 'o' : r.상태 === '부분' ? 'p' : 'x';
       var diff = k === 'o' && 입금 !== 액;
       var sub = 입금 > 0
         ? '<span class="cell-amt' + (diff || k === 'p' ? ' bad' : '') + '">' + won(입금) + '</span>' : '';
-      return '<td class="mon"><span class="mk ' + k + (diff ? ' diff' : '') + '" data-rent="' + esc(r.id) + '">' +
+      return '<td class="mon can" data-rent="' + esc(r.id) + '">' +
+        '<span class="mk ' + k + (diff ? ' diff' : '') + '">' +
         (k === 'o' ? 'O' : k === 'p' ? '△' : 'X') + '</span>' + sub + '</td>';
     }).join('');
     // 렌트프리는 **만기일 기준 끝에서부터**라, 무상인 달이 다른 해에 있는 일이 흔하다.
@@ -1700,8 +1721,19 @@ function contractModal(contractId, roomId) {
         document.querySelectorAll('#modalBody [data-c]').forEach(function (el) {
           obj[el.dataset.c] = el.value;
         });
-        api('saveContract', { 계약: obj, 월세생성: true }).then(function () {
-          closeModal(); toast('저장했습니다.'); loadAll(true);
+        api('saveContract', { 계약: obj, 월세생성: true }).then(function (res) {
+          closeModal();
+          // 렌트프리를 나중에 넣으면 지난 달까지 무상으로 바뀐다 — 몇 달이 바뀌었는지 알려 준다.
+          var 전환 = res && res.무상전환 ? res.무상전환 : 0;
+          var 보류 = (res && res.무상보류) || [];
+          toast('저장했습니다.' + (전환 ? ' 렌트프리로 ' + 전환 + '개월을 무상으로 바꿨습니다.' : ''));
+          if (보류.length) {
+            // 무상이어야 하는데 이미 입금이 찍힌 달 — 장부라 손대지 않고 사람에게 넘긴다
+            setTimeout(function () {
+              toast(보류.join(', ') + '은(는) 입금이 있어 무상으로 바꾸지 않았습니다. 확인해 주세요.', true);
+            }, 2600);
+          }
+          loadAll(true);
         }).catch(function (e) { toast(e.message, true); });
       } }
     ].filter(Boolean));
@@ -2100,6 +2132,17 @@ function noticeModal() {
  * 있었다(대표님이 두 번 겪었다). «저장» 버튼이 있는 입력창은 그런
  * 이벤트 순서를 안 타서 훨씬 안전하다 — 조금 느려도 확실한 쪽을 택했다.
  */
+/**
+ * 계약 기간 안인데 비어 있는 달의 월세 항목을 만든다 — «＋» 칸을 눌렀을 때.
+ * 서버가 계약 기간 전체를 다시 훑으므로 여러 달이 빠져 있어도 한 번에 채워진다.
+ */
+function makeRentRows(계약id) {
+  api('fixRentRows', { 계약id: 계약id }).then(function (res) {
+    toast((res && res.추가 ? res.추가 : 0) + '개 달의 월세 항목을 만들었습니다.');
+    loadAll(true);
+  }).catch(function (e) { toast(e.message, true); });
+}
+
 function rentModal(rentId) {
   var r = (S.db.월세 || []).filter(function (x) { return x.id === rentId; })[0];
   if (!r) return;
@@ -2228,6 +2271,7 @@ $('#content').addEventListener('click', function (e) {
     return go('contract');
   }
   var rt = t.closest('[data-rent]');      if (rt) return rentModal(rt.dataset.rent);
+  var mr = t.closest('[data-mkrent]');    if (mr) return makeRentRows(mr.dataset.mkrent);
   var st = t.closest('[data-settle]');    if (st) return settleModal(st.dataset.settle);
   var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls);
   var rs = t.closest('[data-restore]');   if (rs) return restoreContract(rs.dataset.restore);
