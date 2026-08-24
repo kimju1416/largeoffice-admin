@@ -235,6 +235,11 @@ tr[draggable="true"]:not(.dragging):hover{background:var(--bg)}
 .pay-tbl td.mon.can{cursor:pointer}
 .pay-tbl td.mon.can:hover{background:var(--track)}
 .pay-tbl td.mon.can:active .mk{transform:scale(.85)}
+/* 냉난방기 상태 칸처럼 «월별 칸(.mon)»이 아닌 곳도 칸 전체를 누를 수 있게 한다 */
+.pay-tbl td.can{cursor:pointer}
+.pay-tbl td.can:hover{background:var(--track)}
+.pay-tbl td.can:active .badge{transform:scale(.92)}
+.badge{transition:transform .08s ease}
 .mk{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;
   font-size:12px;font-weight:700;transition:transform .08s ease}
 /* 계약 기간 안인데 월세 항목이 없는 달 — 눌러서 만들 수 있다 */
@@ -378,6 +383,13 @@ tr[draggable="true"]:not(.dragging):hover{background:var(--bg)}
      입력칸을 누를 때마다 화면을 확대해 버려서 매번 손으로 되돌려야 한다. */
   input[type=text],input[type=number],input[type=password],
   input[type=date],input[type=time],select{height:44px;font-size:16px;padding:0 12px}
+  /* 미디어쿼리는 특이도를 올려 주지 않는다 — `.bsel select`(0,1,1)·`.mini-sel`(0,1,0)이
+     위의 `select`(0,0,1)를 이겨서, 정작 자주 쓰는 호점·연도 드롭다운만 13px로 남아
+     **탭할 때마다 아이폰이 화면을 확대**하고 있었다. 여기서 다시 못 박는다. */
+  .bsel select,.mini-sel{height:44px;font-size:16px;padding:0 12px}
+  /* 검침 입력칸도 마찬가지 — padding이 미디어쿼리 쪽에 져서 72px 폭에 좌우 12px씩
+     먹히는 바람에 다섯 자리 검침값이 잘렸다. */
+  .pw-read{width:76px;padding:0 4px;font-size:16px}
   .fld textarea{font-size:16px;padding:10px 12px}
   .filters .search input{height:44px}
   .btn{height:40px;font-size:13.5px}

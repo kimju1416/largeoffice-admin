@@ -11,7 +11,7 @@ var S = { token: null, me: null, db: null, branch: 'all', screen: 'home', rentYe
    **코드는 처음 열었을 때 것 그대로**다. 고친 화면이 배포돼도 폰에는 오지 않는다.
    그래서 앱이 스스로 판을 확인하고, 새 판이 나왔으면 다시 불러오게 한다.       */
 
-var APP_VER = '20260824c';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
+var APP_VER = '20260824d';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
 var _verChecking = false;
 
 /** 새 판이 나왔는지 확인하고, 나왔으면 다시 불러온다. 조용히 실패한다(오프라인 등). */
@@ -46,7 +46,10 @@ function checkVersion(알림) {
 
 // 앱을 다시 앞으로 가져올 때마다 확인한다 — 폰에서 앱을 껐다 켜는 것과 같은 효과
 document.addEventListener('visibilitychange', function () {
-  if (!document.hidden && S.token) checkVersion(true);
+  if (document.hidden || !S.token) return;
+  checkVersion(true);
+  // 자정을 넘겨 다시 열었으면 «오늘»부터 고쳐 잡는다(안 그러면 지난달 기준으로 계산한다)
+  if (refreshToday() && S.db) { paintChrome(); go(S.screen); }
 });
 
 /* ── API ─────────────────────────────────────── */
@@ -63,12 +66,21 @@ document.addEventListener('click', function (e) {
 }, true);
 
 function api(action, payload) {
-  // 조회는 중복 허용, 쓰기는 응답이 오기 전 재호출을 막는다 — GAS는 1~3초 걸려 더블클릭이 흔하다
+  // 조회는 중복 허용, 쓰기는 응답이 오기 전 재호출을 막는다 — GAS는 1~3초 걸려 더블클릭이 흔하다.
+  //
+  // 잠그는 단위는 «액션 + 보내는 내용»이다. 예전에는 액션 이름만으로 잠갔는데,
+  // 검침값 저장처럼 **같은 액션을 여러 계약에 대해 한꺼번에 부르는** 화면에서
+  // 첫 건만 나가고 나머지가 전부 «처리 중입니다»로 거부됐다 — 호실 두 개 이상의
+  // 검침값을 넣으면 하나만 저장되던 것이 이 때문이다.
   var 쓰기 = ['bootstrap', 'login', 'tenant'].indexOf(action) < 0;
-  if (쓰기 && _inflight[action]) {
+  var 키 = action;
+  if (쓰기) {
+    try { 키 = action + '|' + JSON.stringify(payload || {}); } catch (e) { 키 = action; }
+  }
+  if (쓰기 && _inflight[키]) {
     return Promise.reject(new Error('처리 중입니다. 잠시만 기다려 주세요.'));
   }
-  if (쓰기) _inflight[action] = true;
+  if (쓰기) _inflight[키] = true;
   var 누른버튼 = 쓰기 ? _lastClickedBtn : null;
   if (누른버튼) { 누른버튼.classList.add('loading'); 누른버튼.disabled = true; }
   document.body.classList.add('busy');
@@ -77,13 +89,30 @@ function api(action, payload) {
     redirect: 'follow',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ action: action, token: S.token, payload: payload || {} })
-  }).then(function (r) { return r.json(); })
+  }).then(function (r) {
+      // GAS가 할당량 초과·스크립트 오류로 HTML을 돌려주면 r.json()이 «Unexpected token '<'»를
+      // 던져 그대로 화면에 뜬다. 사람이 읽을 수 있는 말로 바꿔 준다.
+      if (!r.ok) throw new Error('서버에 연결하지 못했습니다(' + r.status + '). 잠시 후 다시 시도해 주세요.');
+      return r.json().catch(function () {
+        throw new Error('서버 응답을 읽지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      });
+    })
     .then(function (j) {
       if (!j.ok) throw new Error(j.error || '요청을 처리하지 못했습니다.');
       return j.data;
     })
+    .catch(function (e) {
+      // 토큰은 6시간이면 끊긴다. 예전에는 loadAll에서만 로그아웃 처리를 해서,
+      // 아침에 열어 둔 화면으로 오후에 저장하면 빨간 토스트만 뜨고 입력한 내용은
+      // 그대로 남은 채 아무 일도 안 일어났다. 어디서 났든 로그인 화면으로 돌려보낸다.
+      if (/로그인/.test(e.message) && S.token) {
+        logout();
+        toast('로그인이 풀렸습니다. 다시 로그인해 주세요.', true);
+      }
+      throw e;
+    })
     .finally(function () {
-      if (쓰기) delete _inflight[action];
+      if (쓰기) delete _inflight[키];
       if (누른버튼) { 누른버튼.classList.remove('loading'); 누른버튼.disabled = false; }
       if (!Object.keys(_inflight).length) document.body.classList.remove('busy');
     });
@@ -109,6 +138,22 @@ var ymStr = function (v) {
 };
 var today = new Date();
 var YM = ymOf(today);
+
+/**
+ * 오늘 날짜를 다시 잡는다.
+ *
+ * 홈 화면에 추가한 앱은 껐다 켜도 화면이 계속 살아 있어서, 8월 31일에 열어 둔 채
+ * 9월 1일에 다시 보면 **여전히 «8월»로 계산한다** — 수금률·미납 판정·마감+N일·
+ * 만기 D-day가 전부 어긋난다. 새로고침을 눌러도 자료만 새로 받을 뿐이었다.
+ * 날짜가 실제로 바뀌었을 때만 true를 준다(그때만 다시 그리면 된다).
+ */
+function refreshToday() {
+  var 이제 = new Date();
+  if (ymOf(이제) === YM && 이제.toDateString() === today.toDateString()) return false;
+  today = 이제;
+  YM = ymOf(이제);
+  return true;
+}
 
 function toast(msg, isErr) {
   var t = $('#toast');
@@ -230,12 +275,29 @@ function isBlank(v) { return v === '' || v === null || v === undefined; }
 function autoVat(이용료) {
   return Math.round((Number(이용료) || 0) * (Number((S.db.설정 || {}).부가세율 || 10)) / 100);
 }
-/** 로드된 범위 안에서 이 계약의 가장 오래된 미납(청구>0·미완료·당월 이하) 행 */
+/**
+ * 이 년월이 계약 기간 안인가 — 서버 inPeriod_와 같은 규칙.
+ *
+ * 계약을 갱신해 기간을 옮기면 **옛 기간의 월세 행이 그대로 남는다**. 돈이 오간
+ * 기록이라 지울 수는 없지만, 그걸 미납으로 세면 이미 끝난 기간을 걸고 독촉하게 된다.
+ * 기간을 못 읽으면 true — 자료가 부실하다고 미납을 통째로 놓치는 쪽이 더 위험하다.
+ */
+function inPeriod(c, ym) {
+  if (!c) return false;
+  var s = ymStr(c.시작일), e = ymStr(c.종료일);
+  if (!s || !e) return true;
+  var m = String(ym);
+  return m >= s && m <= e;
+}
+
+/** 로드된 범위 안에서 이 계약의 가장 오래된 미납(청구>0·미완료·당월 이하·계약기간 안) 행 */
 function oldestDue(contractId) {
+  var c = (S.db.계약 || []).filter(function (x) { return String(x.id) === String(contractId); })[0];
   var best = null;
   (S.db.월세 || []).forEach(function (r) {
-    if (r.계약id !== contractId || r.상태 === '완료') return;
+    if (String(r.계약id) !== String(contractId) || r.상태 === '완료') return;
     if (!(Number(r.청구액) > 0) || String(r.년월) > YM) return;
+    if (!inPeriod(c, r.년월)) return;   // 갱신 전 옛 기간은 독촉 대상이 아니다
     if (!best || String(r.년월) < String(best.년월)) best = r;
   });
   return best;
@@ -431,16 +493,29 @@ function donutSvg(parts) {
 }
 
 function monthLabel() { return Number(YM.slice(5, 7)) + '월'; }
+/**
+ * 날짜로 못 읽으면 원래 값을 그대로 돌려주는데, 그 값이 화면 여기저기서
+ * innerHTML과 value="…" 속성에 **이스케이프 없이** 들어간다. 따옴표 하나만 섞여도
+ * 입력칸이 조용히 빈 값으로 그려진다. 호출부가 20곳 가까이 흩어져 있어
+ * 하나씩 감싸는 대신 **여기서 한 번에** 안전하게 만든다(정상 날짜는 그대로다).
+ */
 function fmtD(v) {
   if (!v) return '';
   var d = new Date(v);
-  return isNaN(d) ? String(v) : (d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()));
+  return isNaN(d) ? esc(v) : (d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()));
 }
-function shortD(v) { var s = fmtD(v); return s ? s.slice(2) : ''; }
+function shortD(v) {
+  if (!v) return '';
+  // 날짜로 못 읽은 값은 자르지 않는다 — 이스케이프한 문자열을 중간에서 자르면
+  // &amp; 같은 것이 반쪽만 남아 오히려 깨진다. 앞 두 자(19·20)만 떼는 건 정상 날짜일 때다.
+  var d = new Date(v);
+  if (isNaN(d)) return esc(v);
+  return fmtD(v).slice(2);
+}
 function shortTime(v) {
   if (!v) return '';
   var d = new Date(v);
-  if (isNaN(d)) return String(v);
+  if (isNaN(d)) return esc(v);
   return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 
@@ -465,7 +540,10 @@ function renderContract() {
     if (!c) {
       return '<tr' + (관리자 ? ' draggable="true"' : '') + ' data-roomrow="' + esc(r.id) + '">' +
         앞칸 +
-        '<td colspan="8" class="sub" style="text-align:center">— 공실 —</td>' +
+        // 입주 행이 12칸이므로 여기도 12칸이어야 한다(1+9+1+1). 예전엔 8이라 한 칸이
+        // 모자랐고, fitTables가 열 이름을 순서대로 붙이는 바람에 「공실」 배지와
+        // 「입주 등록」 버튼에 data-opt(폰에서 숨김)가 잘못 붙어 **폰에서 버튼이 사라졌다.**
+        '<td colspan="9" class="sub" style="text-align:center">— 공실 —</td>' +
         '<td><span class="badge b-gray">공실</span></td>' +
         '<td><button class="btn sm" data-newc="' + esc(r.id) + '">입주 등록</button></td></tr>';
     }
@@ -725,7 +803,12 @@ function renderDeposit() {
   var 자동 = list.filter(function (d) { return d.매칭상태 === '자동매칭'; });
   var 월세아님 = list.filter(function (d) { return d.매칭상태 === '월세아님'; });
 
-  var cards = list.slice(0, 40).map(function (d) {
+  // 40장만 그리던 탓에, 두 달 전 미매칭 1건이 있으면 홈에는 «매칭 실패 1건»이 뜨는데
+  // 목록에도 없고 검색해도 안 나왔다(검색이 그려진 카드만 훑는다). **처리해야 할 것은
+  // 언제 온 것이든 반드시 보이게** 미매칭을 먼저 붙이고, 나머지를 최근 순으로 채운다.
+  var 보여줄 = 미매칭.concat(list.filter(function (d) { return d.매칭상태 !== '미매칭'; }).slice(0, 40));
+
+  var cards = 보여줄.map(function (d) {
     var ok = d.매칭상태 === '자동매칭' || d.매칭상태 === '수동매칭';
     var none = d.매칭상태 === '미매칭';
     var ic = none ? 'ic-r' : ok ? 'ic-g' : 'ic-w';
@@ -878,10 +961,21 @@ function wireOutflowNotes() {
     var 원값 = inp.value;
     inp.addEventListener('blur', function () {
       if (inp.value === 원값) return;
-      원값 = inp.value;
-      api('saveOutflowNote', { id: inp.dataset.outflownote, 비고: inp.value })
-        .then(function () { toast('저장했습니다.'); })
-        .catch(function (e) { toast(e.message, true); });
+      var 새값 = inp.value;
+      // 저장이 **끝난 뒤에** 기준값을 옮긴다. 예전엔 보내기 전에 옮겨서,
+      // 실패해도 화면 값은 그대로 남고 같은 칸을 다시 눌렀다 떼도 «안 바뀜»으로
+      // 판정돼 재시도조차 안 됐다 — 토스트가 사라지면 저장된 것과 구별이 안 갔다.
+      api('saveOutflowNote', { id: inp.dataset.outflownote, 비고: 새값 })
+        .then(function () {
+          원값 = 새값;
+          // 로컬 자료도 맞춰 둔다. 안 그러면 다른 화면 갔다 오면 옛 메모로 되돌아간다.
+          var row = (S.db.출금 || []).filter(function (x) {
+            return String(x.id) === String(inp.dataset.outflownote);
+          })[0];
+          if (row) row.비고 = 새값;
+          toast('저장했습니다.');
+        })
+        .catch(function (e) { inp.value = 원값; toast(e.message, true); });
     });
   });
 }
@@ -915,10 +1009,12 @@ function renderVatManage() {
       if (비과세) return '<td class="mon"><span class="badge b-gray">비과세</span></td>';
       var rec = vatFilingOf(c.id, ym);
       var 완료 = rec && rec.완료 === 'Y';
-      return '<td class="mon"><span class="mk ' + (완료 ? 'o' : 'x') +
-        '" style="cursor:pointer" data-vf="' + esc(c.id) + '|' + ym + '">' +
-        (완료 ? 'O' : 'X') + '</span>' +
-        (완료 && rec.완료일 ? '<span class="cell-amt">' + shortD(rec.완료일) + '</span>' : '') + '</td>';
+      // 누르는 자리는 «칸 전체»다 — 26px 마커에만 걸어 두면 52×58 칸의 3분의 1만
+      // 살아 있어, 날짜 글씨나 여백을 누르면 아무 일도 안 난다(월세체크에서 이미
+      // 겪은 「어떤 칸은 되고 어떤 칸은 안 된다」와 같은 자리다).
+      return '<td class="mon can" data-vf="' + esc(c.id) + '|' + ym + '">' +
+        '<span class="mk ' + (완료 ? 'o' : 'x') + '">' + (완료 ? 'O' : 'X') + '</span>' +
+        (완료 && rec.완료일 ? '<span class="cell-amt">' + esc(shortD(rec.완료일)) + '</span>' : '') + '</td>';
     }).join('');
     return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' +
       '<td class="sub">' + esc(c.계약자명 || '') + '</td>' +
@@ -1012,7 +1108,7 @@ function renderPower() {
     var cell = function (ym) {
       var v = readingOf(c.id, ym);
       return '<td class="mon"><input type="number" step="0.1" class="pw-read" ' +
-        'data-cid="' + esc(c.id) + '" data-ym="' + ym + '" data-orig="' + v + '" value="' + v + '"></td>';
+        'data-cid="' + esc(c.id) + '" data-ym="' + esc(ym) + '" data-orig="' + esc(v) + '" value="' + esc(v) + '"></td>';
     };
     var cells = [cell((연 - 1) + '-12')];
     for (var m = 1; m <= 12; m++) cells.push(cell(연 + '-' + pad2(m)));
@@ -1045,17 +1141,18 @@ function renderPower() {
                  : !시작있 ? 시작이름 + ' 검침 필요'
                  : '입주 전' + (시작일 ? ' (' + 시작일 + ' 시작)' : '');
         return '<td class="num sub">—</td><td class="num sub">—</td>' +
-          '<td class="sub mini">' + 안내 +
+          '<td class="sub mini">' + esc(안내) +
           ' <button class="btn sm" data-pwmanual="' + esc(c.id) + '|' + 연 + '|' + q +
-          '" style="padding:0 7px;height:22px;font-size:11px;margin-left:4px">수기입력</button></td>';
+          '" style="margin-left:4px">수기입력</button></td>';
       }
       var 자동상태 = x.상태 === '완료' && Number(x.입금액) !== Number(x.청구액) ? '불일치' : x.상태;
       var st = 자동상태 === '완료' ? 'b-ok' : 자동상태 === '부분' ? 'b-warn' : 자동상태 === '불일치' ? 'b-blue' : 'b-err';
+      // 상태 배지도 칸 전체를 누를 수 있게 한다 — 22px 배지에만 걸면 손가락으로 못 맞춘다
       return '<td class="num">' + (Number(x.사용량).toFixed(1)) + ' <span class="mini">KW</span></td>' +
         '<td class="num"><b>' + won(x.청구액) + '</b></td>' +
-        '<td><span class="badge ' + st + '" data-pq="' + esc(x.id) + '" style="cursor:pointer">' +
+        '<td class="can" data-pq="' + esc(x.id) + '"><span class="badge ' + st + '">' +
         esc(상태라벨[자동상태] || 자동상태) + '</span> ' +
-        '<button class="btn sm" data-powerbill="' + esc(x.id) + '" style="padding:0 8px;height:26px;font-size:11.5px">' +
+        '<button class="btn sm" data-powerbill="' + esc(x.id) + '">' +
         (x.문자발송일 ? '재발송' : '문자') + '</button></td>';
     });
     return '<tr><td><b>' + roomLabel(c) + '</b> <span class="sub">' + esc(c.업체명) + '</span></td>' + cells.join('') + '</tr>';
@@ -1387,10 +1484,18 @@ function renderOut() {
     var 원값 = inp.value;
     inp.addEventListener('blur', function () {
       if (inp.value === 원값) return;
-      원값 = inp.value;
-      api('updateExpireInfo', { 계약id: inp.dataset.outn, 비고: inp.value })
-        .then(function () { toast('저장했습니다.'); })
-        .catch(function (e) { toast(e.message, true); });
+      var 새값 = inp.value;
+      // 성공한 뒤에 기준값을 옮긴다(출금 비고와 같은 이유 — 실패해도 재시도가 되게)
+      api('updateExpireInfo', { 계약id: inp.dataset.outn, 비고: 새값 })
+        .then(function () {
+          원값 = 새값;
+          var row = (S.db.계약 || []).filter(function (x) {
+            return String(x.id) === String(inp.dataset.outn);
+          })[0];
+          if (row) row.비고 = 새값;
+          toast('저장했습니다.');
+        })
+        .catch(function (e) { inp.value = 원값; toast(e.message, true); });
     });
   });
 }
@@ -1399,12 +1504,14 @@ function renderCust() {
   var notices = (S.db.공지 || []).filter(function (n) { return !n.호점id || inBranch(n.호점id); })
     .slice().reverse();
   var nBody = notices.map(function (n) {
+    // 예전엔 목록이 읽기 전용이라, 임시로 저장된 공지를 게시할 방법이 아예 없었다.
     return '<tr><td class="sub">' + shortD(n.작성일) + '</td>' +
       '<td>' + (n.호점id ? '<span class="badge b-blue">' + esc(branchName(n.호점id)) + '</span>' :
         '<span class="badge b-gray">전체</span>') + '</td>' +
       '<td>' + esc(n.제목) + '</td>' +
       '<td>' + (n.발송여부 === 'Y' ? '<span class="badge b-ok">게시중</span>' :
-        '<span class="badge b-gray">임시</span>') + '</td></tr>';
+        '<span class="badge b-gray">임시</span>') + '</td>' +
+      '<td style="text-align:right"><button class="btn sm" data-editnotice="' + esc(n.id) + '">수정</button></td></tr>';
   }).join('');
 
   var links = activeContracts().map(function (c) {
@@ -1432,8 +1539,8 @@ function renderCust() {
     '<div class="dep"><div class="col">' +
       '<div class="card"><div class="card-h"><b>공지사항</b>' +
       '<button class="btn sm pri" style="margin-left:auto" id="newNotice">공지 작성</button></div>' +
-      '<div class="tbl-wrap"><table><thead><tr><th>등록일</th><th>대상</th><th>제목</th><th>상태</th></tr></thead>' +
-      '<tbody>' + (nBody || '<tr><td colspan="4" class="empty">등록된 공지가 없습니다.</td></tr>') + '</tbody></table></div></div>' +
+      '<div class="tbl-wrap"><table><thead><tr><th>등록일</th><th>대상</th><th>제목</th><th>상태</th><th></th></tr></thead>' +
+      '<tbody>' + (nBody || '<tr><td colspan="5" class="empty">등록된 공지가 없습니다.</td></tr>') + '</tbody></table></div></div>' +
       '<div class="card"><div class="card-h"><b>입주자 링크</b>' +
       '<span class="sp">문자로 보내면 됩니다. 퇴실 시 차단하세요.</span></div>' +
       '<div class="tbl-wrap"><table><thead><tr><th>호실</th><th>업체명</th><th>상태</th><th></th></tr></thead>' +
@@ -1565,10 +1672,16 @@ function fitTables(root) {
     if (heads.length) {
       [].forEach.call(t.querySelectorAll('tbody tr'), function (tr) {
         if (tr.children.length === 1 && tr.children[0].hasAttribute('colspan')) return;
-        [].forEach.call(tr.children, function (td, i) {
-          var h = heads[i];
+        // 열 번호는 **colspan만큼 건너뛴다.** 예전엔 칸 순서를 그대로 열 번호로 써서,
+        // 여러 열을 묶은 칸이 있는 행(공실 행 등)은 그 뒤 칸들이 통째로 밀렸다.
+        // 밀린 칸에 data-opt가 잘못 붙으면 폰에서 그 칸이 아예 사라진다.
+        var col = 0;
+        [].forEach.call(tr.children, function (td) {
+          var h = heads[col];
           if (h && h.이름) td.setAttribute('data-l', h.이름); else td.removeAttribute('data-l');
-          if (h && h.접기) td.setAttribute('data-opt', ''); else td.removeAttribute('data-opt');
+          // 여러 열을 묶은 칸은 접기 대상이 아니다 — 묶인 열 중 하나만 «접기»여도 통째로 숨으면 안 된다
+          if (h && h.접기 && td.colSpan <= 1) td.setAttribute('data-opt', ''); else td.removeAttribute('data-opt');
+          col += td.colSpan || 1;
         });
       });
     }
@@ -1641,6 +1754,7 @@ var _loadGen = 0;   // 연타 시 낡은 응답이 새 응답을 덮지 않게
 
 function loadAll(quiet) {
   var g = ++_loadGen;
+  refreshToday();   // 오래 열어 둔 화면에서 새로고침을 눌렀을 때도 날짜부터 맞춘다
   if (!quiet) $('#s-' + S.screen).innerHTML = skeleton(4);
   return api('bootstrap').then(function (d) {
     if (g !== _loadGen) return;   // 더 새 요청이 이미 나갔다 — 이 응답은 버린다
@@ -1648,8 +1762,19 @@ function loadAll(quiet) {
     paintChrome();
     go(S.screen);
   }).catch(function (e) {
-    if (/로그인/.test(e.message)) return logout();
+    if (/로그인/.test(e.message)) return;   // api()가 이미 로그인 화면으로 돌려보냈다
+    // 통신이 나쁜 곳에서 첫 로딩이 실패하면 예전에는 뼈대 카드만 남아 갇혔다.
+    // 무엇이 잘못됐는지와 다시 시도할 방법을 화면에 남긴다.
     toast(e.message, true);
+    var 화면 = $('#s-' + S.screen);
+    if (화면 && 화면.querySelector('.sk-card')) {
+      화면.innerHTML = '<div class="card" style="padding:28px;text-align:center">' +
+        '<b style="display:block;margin-bottom:6px">자료를 불러오지 못했습니다</b>' +
+        '<span class="sub" style="display:block;margin-bottom:16px">' + esc(e.message) + '</span>' +
+        '<button class="btn pri" id="retryLoad">다시 시도</button></div>';
+      var b = $('#retryLoad');
+      if (b) b.addEventListener('click', function () { loadAll(); });
+    }
   });
 }
 
@@ -2147,24 +2272,38 @@ function orderModal() {
   }
 }
 
-function noticeModal() {
-  var bOpts = '<option value="">전체 호점</option>' + branches().map(function (b) {
-    return '<option value="' + esc(b.id) + '">' + esc(b.이름) + '</option>';
-  }).join('');
-  openModal('공지 작성',
+function noticeModal(noticeId) {
+  var n0 = noticeId
+    ? (S.db.공지 || []).filter(function (x) { return String(x.id) === String(noticeId); })[0]
+    : null;
+  var 현재호점 = n0 ? String(n0.호점id || '') : '';
+  var bOpts = '<option value=""' + (현재호점 === '' ? ' selected' : '') + '>전체 호점</option>' +
+    branches().map(function (b) {
+      return '<option value="' + esc(b.id) + '"' + (String(b.id) === 현재호점 ? ' selected' : '') + '>' +
+        esc(b.이름) + '</option>';
+    }).join('');
+  var 게시중 = n0 && n0.발송여부 === 'Y';
+  openModal(n0 ? '공지 수정' : '공지 작성',
     '<div class="fgrid">' +
     '<label class="fld full"><span>대상</span><select data-n="호점id">' + bOpts + '</select></label>' +
-    '<label class="fld full"><span>제목</span><input type="text" data-n="제목"></label>' +
-    '<label class="fld full"><span>내용</span><textarea data-n="내용" style="min-height:120px"></textarea></label>' +
+    '<label class="fld full"><span>제목</span><input type="text" data-n="제목" value="' +
+      esc(n0 ? n0.제목 || '' : '') + '"></label>' +
+    '<label class="fld full"><span>내용</span><textarea data-n="내용" style="min-height:120px">' +
+      esc(n0 ? n0.내용 || '' : '') + '</textarea></label>' +
     '<label class="fld full"><span>게시</span><select data-n="발송여부">' +
-    '<option value="Y">바로 게시</option><option value="N">임시 저장</option></select></label></div>',
+    '<option value="Y"' + (게시중 ? ' selected' : '') + '>바로 게시</option>' +
+    '<option value="N"' + (게시중 ? '' : ' selected') + '>임시 저장</option></select></label></div>' +
+    '<p class="mini" style="margin-top:10px">«바로 게시»로 두어야 입주자 링크 화면에 나타납니다.</p>',
     [{ label: '취소', on: closeModal },
      { label: '저장', pri: true, on: function () {
         var n = {};
         document.querySelectorAll('#modalBody [data-n]').forEach(function (el) { n[el.dataset.n] = el.value; });
         if (!n.제목) return toast('제목을 입력해 주세요.', true);
+        if (n0) n.id = n0.id;
         api('saveNotice', { 공지: n }).then(function () {
-          closeModal(); toast('저장했습니다.'); loadAll(true);
+          closeModal();
+          toast(n.발송여부 === 'Y' ? '저장했습니다. 입주자 화면에 게시됩니다.' : '임시 저장했습니다.');
+          loadAll(true);
         }).catch(function (e) { toast(e.message, true); });
      } }]);
 }
@@ -2231,8 +2370,10 @@ function rentModal(rentId) {
 
 /* ── 엑셀 내려받기 ────────────────────────────── */
 
-function downloadCsv(name) {
-  var table = document.querySelector('#s-' + S.screen + ' table');
+function downloadCsv(name, 버튼) {
+  // 누른 버튼이 있으면 그 카드 안의 표를, 없으면 화면의 첫 표를 쓴다
+  var table = (버튼 && 버튼.closest('.card') && 버튼.closest('.card').querySelector('table')) ||
+    document.querySelector('#s-' + S.screen + ' table');
   if (!table) return toast('내려받을 표가 없습니다.', true);
 
   // 제목이 없는 열은 버튼 칸이므로 통째로 뺀다
@@ -2319,7 +2460,9 @@ $('#content').addEventListener('click', function (e) {
   var rt = t.closest('[data-rent]');      if (rt) return rentModal(rt.dataset.rent);
   var mr = t.closest('[data-mkrent]');    if (mr) return makeRentRows(mr.dataset.mkrent);
   var st = t.closest('[data-settle]');    if (st) return settleModal(st.dataset.settle);
-  var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls);
+  // 어느 표를 받을지는 «버튼이 속한 카드»로 정한다. 화면의 첫 표를 집으면
+  // 냉난방기처럼 표가 둘인 화면에서 엉뚱한 표(검침값)가 내려받아진다.
+  var xl = t.closest('[data-xls]');       if (xl) return downloadCsv(xl.dataset.xls, xl);
   var rs = t.closest('[data-restore]');   if (rs) return restoreContract(rs.dataset.restore);
   var dc = t.closest('[data-delc]');      if (dc) return deleteContractForever(dc.dataset.delc);
 
@@ -2410,6 +2553,7 @@ $('#content').addEventListener('click', function (e) {
 
   if (t.closest('#newOrder')) return orderModal();
   if (t.closest('#newNotice')) return noticeModal();
+  var en = t.closest('[data-editnotice]'); if (en) return noticeModal(en.dataset.editnotice);
   if (t.closest('#pwChange')) return passwordModal();
 
   if (t.closest('#saveSet')) {
@@ -2422,9 +2566,11 @@ $('#content').addEventListener('click', function (e) {
 
   if (t.closest('#pwSave')) return savePower();
   if (t.closest('#sendLate')) return sendLateSms();
-  var pq = t.closest('[data-pq]');        if (pq) return powerQuarterModal(pq.dataset.pq);
+  // 문자 버튼이 상태 칸(data-pq) **안에** 있으므로 버튼을 먼저 가려내야 한다.
+  // 순서가 뒤집히면 「문자」를 눌렀는데 상태 입력창이 열린다.
   if (t.closest('#pwBillAll')) return powerBillPickModal();
   var pb = t.closest('[data-powerbill]'); if (pb) return powerBillModal(pb.dataset.powerbill);
+  var pq = t.closest('[data-pq]');        if (pq) return powerQuarterModal(pq.dataset.pq);
 });
 
 /** 검침값 입력 표에서 바뀐 칸만 모아, 계약별로 한 번씩 저장한다 */
@@ -2459,22 +2605,24 @@ function powerQuarterModal(qid) {
 
   openModal(x.년 + '년 ' + x.분기 + '분기 전기료 — ' + ctxOf(c).호실 + ' ' + (c.업체명 || ''),
     '<div class="fgrid">' +
-    '<label class="fld"><span>청구액</span><input type="text" value="' + won(x.청구액) + '" disabled></label>' +
+    '<label class="fld"><span>청구액</span><input type="number" id="pqChg" value="' + (Number(x.청구액) || 0) + '"></label>' +
     '<label class="fld"><span>입금액</span><input type="number" id="pqAmt" value="' + (Number(x.입금액) || 0) + '"></label>' +
     '<label class="fld full"><span>상태</span><select id="pqStatus">' + 상태옵션 + '</select></label>' +
     '</div><p class="mini" style="margin-top:12px">입금액을 청구액과 같게 넣으면 납부완료, 적게 넣으면 부분납부, 0이면 미납으로 자동 계산됩니다. ' +
+    '청구액은 검침값으로 자동 계산되지만, 입금이 찍힌 뒤에는 자동으로 안 바뀝니다 — 잘못된 값이면 여기서 직접 고치세요. ' +
     '상태를 직접 고르면 그 값을 그대로 씁니다.</p>',
     [{ label: '취소', on: closeModal },
      { label: '저장', pri: true, on: function () {
         var 선택 = $('#pqStatus').value;
         api('setElectricQuarter', {
-          id: qid, 입금액: $('#pqAmt').value, 상태: 선택 === '불일치' ? '완료' : 선택
+          id: qid, 청구액: $('#pqChg').value, 입금액: $('#pqAmt').value,
+          상태: 선택 === '불일치' ? '완료' : 선택
         }).then(function () { closeModal(); toast('저장했습니다.'); loadAll(true); })
           .catch(function (e) { toast(e.message, true); });
      } }]);
 
   $('#pqStatus').addEventListener('change', function () {
-    if (this.value === '완료') $('#pqAmt').value = Number(x.청구액) || 0;
+    if (this.value === '완료') $('#pqAmt').value = Number($('#pqChg').value) || 0;
     else if (this.value === '미납') $('#pqAmt').value = 0;
   });
 }
