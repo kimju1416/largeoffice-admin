@@ -11,7 +11,7 @@ var S = { token: null, me: null, db: null, branch: 'all', screen: 'home', rentYe
    **코드는 처음 열었을 때 것 그대로**다. 고친 화면이 배포돼도 폰에는 오지 않는다.
    그래서 앱이 스스로 판을 확인하고, 새 판이 나왔으면 다시 불러오게 한다.       */
 
-var APP_VER = '20260824d';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
+var APP_VER = '20260826a';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
 var _verChecking = false;
 
 /** 새 판이 나왔는지 확인하고, 나왔으면 다시 불러온다. 조용히 실패한다(오프라인 등). */
@@ -705,16 +705,24 @@ function renderRent() {
     // 대표님 눈에는 «어떤 칸은 되고 어떤 칸은 안 된다»로 보였다.
     var cells = months.map(function (ym) {
       var r = rentOf(c.id, ym);
+      var 기간안 = inPeriod(c, ym);
       if (!r) {
         // 행이 없는 달. 계약 기간 안이면 눌러서 만들 수 있게 «＋»로 두고,
         // 기간 밖이면 애초에 만들 것이 없으므로 «·» 그대로 둔다.
-        var 기간안 = ymStr(c.시작일) && ym >= ymStr(c.시작일) && ym <= ymStr(c.종료일);
-        return 기간안
-          ? '<td class="mon can" data-mkrent="' + esc(c.id) + '" title="' + ym +
+        return 기간안 && ymStr(c.시작일)
+          ? '<td class="mon can" data-mkrent="' + esc(c.id) + '" title="' + esc(ym) +
             ' 월세 항목이 없습니다 — 누르면 만듭니다"><span class="mk add">＋</span></td>'
           : '<td class="mon"><span class="mk n">·</span></td>';
       }
       var 입금 = Number(r.입금액) || 0, 액 = Number(r.청구액) || 0;
+
+      // 계약을 나중에 갱신하면 **옛 기간의 행이 그대로 남는다**. 그게 X(미납)로 보이면
+      // 입주도 하기 전 달을 안 낸 것처럼 읽혀(형곡 1·3호실이 그랬다) 미수금도 부풀어 보인다.
+      // 받은 돈이 없는 기간 밖 달은 애초에 청구한 적이 없는 셈이니 빈칸으로 둔다.
+      // 다만 **입금이 찍힌 달은 숨기지 않는다** — 실제로 돈이 오간 기록을 지우면 안 된다.
+      if (!기간안 && 입금 <= 0) {
+        return '<td class="mon"><span class="mk n">·</span></td>';
+      }
 
       // 렌트프리로 청구액이 0인 달 — 받을 돈이 없으니 «납부완료»로 보이면 안 된다
       if (!액) {
