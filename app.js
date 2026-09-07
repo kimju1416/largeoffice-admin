@@ -11,7 +11,7 @@ var S = { token: null, me: null, db: null, branch: 'all', screen: 'home', rentYe
    **코드는 처음 열었을 때 것 그대로**다. 고친 화면이 배포돼도 폰에는 오지 않는다.
    그래서 앱이 스스로 판을 확인하고, 새 판이 나왔으면 다시 불러오게 한다.       */
 
-var APP_VER = '20260826a';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
+var APP_VER = '20260907a';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
 var _verChecking = false;
 
 /** 새 판이 나왔는지 확인하고, 나왔으면 다시 불러온다. 조용히 실패한다(오프라인 등). */
@@ -1570,8 +1570,7 @@ function renderSetting() {
     ['전기단가', '전기 단가 (원/KW)'], ['전기독촉간격일', '전기료 재발송 간격 (일)'],
     ['부가세율', '부가세율 (%)'], ['입금계좌', '문자에 넣을 입금계좌'],
     ['문의번호', '문자에 넣을 문의 번호'], ['문자발송사용', '실제 문자 발송 (Y / N)'],
-    ['문자서비스', '문자 서비스 (solapi / aligo)'],
-    ['AI자동인식사용', '계약서 AI 자동 인식 (Y / N)']
+    ['문자서비스', '문자 서비스 (solapi / aligo)']
   ];
   var form = FIELDS.map(function (f) {
     return '<label class="fld"><span>' + f[1] + '</span>' +
@@ -1872,17 +1871,24 @@ function contractModal(contractId, roomId) {
       f('퇴거청소비', '퇴거 청소비', 'number') +
       f('렌트프리', '렌트프리(개월)', 'number') +
       f('이메일', '이메일') +
+      // 입금자명이 계약자와 다르게 찍히는 경우가 흔해서, 그 이름을 여기 적어 두면
+      // 월세 자동 매칭이 그 이름으로도 걸린다(손으로 지정하는 일이 줄어든다).
+      '<label class="fld full"><span>입금명 <span class="mini">— 입금자명이 계약자와 다를 때. 쉼표로 여러 개</span></span>' +
+        '<input type="text" data-c="입금명" value="' + esc(c.입금명 || '') +
+        '" placeholder="예: 13호홍길동, 홍길동사무실"></label>' +
+      f('시작검침', '시작 KW (입주 시 계량기)', 'number') +
+      f('퇴실검침', '퇴실 KW (퇴실 시 계량기)', 'number') +
       '<label class="fld full"><span>특약·비고</span><textarea data-c="비고">' + esc(c.비고 || '') + '</textarea></label>' +
       '<input type="hidden" data-c="계약서파일id" value="' + esc(c.계약서파일id || '') + '">' +
     '</div>' +
-    /* 계약서 PDF — 올리면 보관되고, 설정이 켜져 있으면 AI가 항목을 채워 준다 */
+    /* 계약서 파일 — 보관 전용이다(읽어서 항목을 채우지 않는다) */
     '<div class="card" style="margin-top:16px"><div class="card-h"><b>계약서 파일</b>' +
       (c.계약서파일id ? '<button class="btn sm" style="margin-left:auto" id="ctOpen">원본 보기</button>' : '') +
     '</div><div style="padding:14px 16px">' +
       '<input type="file" id="ctFile" accept="application/pdf,image/*">' +
       '<div id="ctStat" class="mini" style="margin-top:10px;line-height:1.7">' +
-        (c.계약서파일id ? '<span class="badge b-ok">첨부됨</span> 새 파일을 고르면 교체됩니다.'
-                       : 'PDF를 올리면 보관되고, 자동 인식이 켜져 있으면 아래 항목을 채워 줍니다.') +
+        (c.계약서파일id ? '<span class="badge b-ok">보관됨</span> 새 파일을 고르면 교체됩니다.'
+                       : '계약서를 보관해 둡니다. 나중에 «원본 보기»로 열어볼 수 있습니다.') +
       '</div>' +
     '</div></div>' +
     (contractId ? '<p class="mini" style="margin-top:14px">계약 기간을 저장하면 그 기간의 월세 항목이 자동으로 만들어집니다.</p>' : ''),
@@ -2085,17 +2091,9 @@ function wireContractFile(contractId) {
         .then(function (d) {
           var hid = document.querySelector('#modalBody [data-c="계약서파일id"]');
           if (hid) hid.value = d.파일id;
-
-          if (!d.추출) {
-            stat.innerHTML = '<span class="badge b-ok">첨부됨</span> ' + esc(d.안내 || '');
-            return;
-          }
-          var 채움 = applyExtract(d.추출);
-          stat.innerHTML = '<span class="badge b-ok">첨부됨</span> ' +
-            (채움.length
-              ? '<span class="badge b-blue">' + 채움.length + '개 항목 자동 입력</span><br>' +
-                '<b>' + esc(채움.join(', ')) + '</b> 을(를) 채웠습니다. <u>맞는지 확인하고 저장</u>해 주세요.'
-              : 'AI가 읽을 수 있는 항목이 없었습니다. 직접 입력해 주세요.');
+          // 보관 전용이다 — 읽어서 항목을 채우지 않는다
+          stat.innerHTML = '<span class="badge b-ok">보관됨</span> ' + esc(d.안내 || '') +
+            '<br><b>저장</b>을 눌러야 계약에 붙습니다.';
         })
         .catch(function (e) {
           stat.innerHTML = '<span style="color:var(--err)">' + esc(e.message) + '</span>';
@@ -2108,66 +2106,6 @@ function wireContractFile(contractId) {
     };
     reader.readAsDataURL(f);
   });
-}
-
-/** 호실 이름을 채운 뒤, 그 이름이 목록에 있으면 선택도 맞춰 둔다 */
-function syncRoomPick(이름) {
-  var 목록 = $('#roomPick'), 이름칸 = $('#roomName');
-  if (!목록 || !이름칸) return;
-  var 있음 = [].some.call(목록.options, function (o) { return o.value === 이름; });
-  목록.value = 있음 ? 이름 : '__직접입력__';
-  이름칸.style.display = 있음 ? 'none' : '';
-  이름칸.value = 이름;
-}
-
-/** AI가 뽑은 값을 입력칸에 채운다. 비어 있는 칸만 건드린다. */
-function applyExtract(x) {
-  var 채움 = [];
-  Object.keys(x).forEach(function (k) {
-    if (k.charAt(0) === '_') return;
-    var v = x[k];
-    if (v === '' || v === null || v === undefined) return;
-
-    if (k === '호점명') return;                 // 호실명과 함께 처리한다
-    if (k === '호실명') {
-      // 이미 뭔가 적혀 있으면 손대지 않는다 — 사람이 고른 값이 우선이다.
-      var input = document.querySelector('#modalBody [data-c="호실명"]');
-      if (!input || input.value.trim()) return;
-
-      // 호점명도 함께 왔으면 호점 선택을 **먼저** 맞춘다(이름이 겹치지 않게 확실할 때만).
-      // 순서가 뒤바뀌면 호점을 바꾸는 순간 호실 목록이 새로 채워지며 방금 넣은 값이 지워진다.
-      if (x.호점명) {
-        var bsel = document.querySelector('#modalBody #branchPick');
-        if (bsel) {
-          var norm = function (t) { return String(t || '').replace(/\s/g, ''); };
-          var 후보 = [].filter.call(bsel.options, function (o) {
-            return o.value && norm(o.textContent).indexOf(norm(x.호점명)) >= 0;
-          });
-          if (후보.length === 1) {
-            bsel.value = 후보[0].value;
-            bsel.dispatchEvent(new Event('change'));   // 호실 목록도 새로 채운다
-          }
-        }
-      }
-
-      input.value = v;
-      채움.push('호실');
-      syncRoomPick(v);   // 목록에 있는 이름이면 목록 쪽도 그 호실로 맞춘다
-      return;
-    }
-    if (k === '특약') {                         // 특약은 비고칸으로
-      var memo = document.querySelector('#modalBody [data-c="비고"]');
-      if (memo && !memo.value.trim()) { memo.value = v; 채움.push('특약'); }
-      return;
-    }
-    var el = document.querySelector('#modalBody [data-c="' + k + '"]');
-    if (!el) return;
-    if (el.tagName === 'SELECT') { el.value = v; 채움.push(k); return; }
-    if (String(el.value).trim() !== '') return; // 이미 쓴 값은 덮어쓰지 않는다
-    el.value = v;
-    채움.push(k);
-  });
-  return 채움;
 }
 
 /** 퇴실 처리를 되돌린다 */
