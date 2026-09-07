@@ -11,7 +11,7 @@ var S = { token: null, me: null, db: null, branch: 'all', screen: 'home', rentYe
    **코드는 처음 열었을 때 것 그대로**다. 고친 화면이 배포돼도 폰에는 오지 않는다.
    그래서 앱이 스스로 판을 확인하고, 새 판이 나왔으면 다시 불러오게 한다.       */
 
-var APP_VER = '20260907a';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
+var APP_VER = '20260907b';           // ← docs/version.json·index.html의 ?v= 와 같은 값이어야 한다
 var _verChecking = false;
 
 /** 새 판이 나왔는지 확인하고, 나왔으면 다시 불러온다. 조용히 실패한다(오프라인 등). */
@@ -2522,20 +2522,61 @@ $('#content').addEventListener('click', function (e) {
 /** 검침값 입력 표에서 바뀐 칸만 모아, 계약별로 한 번씩 저장한다 */
 function savePower() {
   var byContract = {};
+  var 손댄계약 = {};
+  var 칸별 = {};
+
   document.querySelectorAll('#pwReadBody .pw-read').forEach(function (inp) {
-    if (inp.value === '' && !inp.dataset.orig) return;   // 원래도 비었고 그대로면 건너뜀
-    if (inp.value === (inp.dataset.orig || '')) return;   // 안 바뀐 칸은 안 보낸다
     var cid = inp.dataset.cid;
-    (byContract[cid] = byContract[cid] || {})[inp.dataset.ym] = inp.value;
+    (칸별[cid] = 칸별[cid] || []).push(inp);
+    if (inp.value !== (inp.dataset.orig || '')) 손댄계약[cid] = 1;   // 실제로 바꾼 칸이 있는 계약
   });
+
+  // 분기 청구는 «끝 달 − 시작 달»이라, 앞 달 검침이 비어 있으면 기준이 없어
+  // 그 분기를 통째로 건너뛴다(화면에 «6월 검침 필요»로 나온다).
+  // 그래서 값을 새로 넣은 계약은 **빈 칸을 0으로 채워** 보낸다 —
+  // 9월치만 넣고 나머지를 0으로 두어도 그대로 계산되게 하려는 것이다.
+  // 손대지 않은 계약은 건드리지 않는다(온 화면의 빈 칸을 0으로 덮으면 안 된다).
+  var 부풀위험 = [];
+  Object.keys(손댄계약).forEach(function (cid) {
+    // 이미 검침값이 쌓여 있던 호실인가? 검침값은 «그동안 몇 KW를 썼는지» 누적된 숫자라,
+    // 중간 달을 0으로 채우면 다음 분기가 «0에서 1200까지 썼다»가 되어 청구가 부풀어 오른다.
+    var 원래있던값 = 칸별[cid].some(function (i) { return (i.dataset.orig || '') !== ''; });
+    var 빈칸생김 = false;
+
+    칸별[cid].forEach(function (inp) {
+      var ym = inp.dataset.ym;
+      // 아직 오지 않은 달까지 0으로 채우면 «쓴 적 없는 분기»가 0원 완료로 미리 생긴다.
+      // 지난 달·이번 달의 빈 칸만 0으로 본다.
+      var 빔 = inp.value === '' && ym <= YM;
+      var v = 빔 ? '0' : inp.value;
+      if (v === '') return;                          // 앞으로 올 달의 빈 칸 — 그대로 둔다
+      if (v === (inp.dataset.orig || '')) return;     // 원래 값 그대로면 보낼 것 없다
+      if (빔) 빈칸생김 = true;
+      (byContract[cid] = byContract[cid] || {})[ym] = v;
+    });
+
+    if (원래있던값 && 빈칸생김) 부풀위험.push(칸별[cid][0].closest('tr').querySelector('b').textContent);
+  });
+
   var ids = Object.keys(byContract);
   if (!ids.length) return toast('바뀐 검침값이 없습니다.', true);
 
-  Promise.all(ids.map(function (cid) {
-    return api('saveElectric', { 계약id: cid, 검침: byContract[cid] });
-  })).then(function () {
-    toast(ids.length + '개 계약의 검침값을 저장했습니다.'); loadAll(true);
-  }).catch(function (e) { toast(e.message, true); });
+  // 검침값이 이미 있던 호실의 빈 칸을 0으로 덮으면 다음 분기 청구가 확 뛴다.
+  // 실수로 그러는 일이 잦을 자리라, 그 호실 이름을 대고 한 번 물어본다.
+  if (부풀위험.length && !confirm(
+    부풀위험.join(', ') + ' — 비워 둔 달이 0으로 저장됩니다.\n' +
+    '검침값이 이미 있던 호실이라 다음 분기 청구액이 크게 늘 수 있습니다. 그대로 저장할까요?')) return;
+
+  // 계약마다 따로 보내면 안 된다. 서버 잠금이 스크립트에 하나뿐이라 요청들이
+  // 서로 기다리다 «잠금 시간초과»로 죽는다(호실 서너 개만 돼도 바로 터졌다).
+  // 한 번에 묶어 보내면 잠금도 왕복도 한 번이라 빠르고 안전하다.
+  api('saveElectric', { 일괄: byContract })
+    .then(function (d) {
+      var 계약수 = (d && d.계약수) || ids.length;
+      toast(계약수 + '개 계약의 검침값을 저장했습니다.');
+      loadAll(true);
+    })
+    .catch(function (e) { toast(e.message, true); });
 }
 
 /** 분기 정산 — 월세체크의 상태 수동 지정과 같은 방식 */
